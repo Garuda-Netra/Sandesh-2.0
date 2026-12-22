@@ -5155,6 +5155,7 @@ SDH.Chat = (() => {
     const countEl = document.getElementById('selectionCountNumber');
     const replyBtn = document.getElementById('selReplyBtn');
     const forwardBtn = document.getElementById('selForwardBtn');
+    const infoBtn = document.getElementById('selInfoBtn');
     const selectAllBtn = document.getElementById('selSelectAllBtn');
     const selectAllLabel = document.getElementById('selSelectAllLabel');
 
@@ -5169,7 +5170,7 @@ SDH.Chat = (() => {
       if (selectAllBtn) {
         const rows = _getSelectableMessageRows();
         const allSelected = rows.length > 0 && rows.every(row => selectedMessages.has(String(row.dataset.messageId)));
-        if (selectAllLabel) selectAllLabel.textContent = allSelected ? 'Unselect All' : 'Select All';
+        if (selectAllLabel) selectAllLabel.textContent = allSelected ? 'Unselect' : 'Select All';
         selectAllBtn.title = allSelected ? 'Unselect all messages' : 'Select all messages';
         selectAllBtn.setAttribute('aria-pressed', allSelected ? 'true' : 'false');
         selectAllBtn.classList.toggle('btn-ancient', allSelected);
@@ -5184,6 +5185,17 @@ SDH.Chat = (() => {
         }
       }
 
+      if (infoBtn) {
+        const single = count === 1 ? [...selectedMessages.values()][0] : null;
+        const canShowInfo = Boolean(
+          single &&
+          single.isFromMe &&
+          activeUser &&
+          !_isSelfChat(activeUser)
+        );
+        infoBtn.classList.toggle('hidden', !canShowInfo);
+      }
+
       if (forwardBtn) {
         const items = [...selectedMessages.values()];
         const hasForwardable = items.some(m => !m.storageDeleted && !m.isViewOnce);
@@ -5195,6 +5207,7 @@ SDH.Chat = (() => {
       container?.classList.remove('sdh-selection-active');
       selectionLeft?.classList.add('hidden');
       selectionBar?.classList.add('hidden');
+      infoBtn?.classList.add('hidden');
       normalLeft?.classList.remove('hidden');
       if (selectAllBtn) {
         if (selectAllLabel) selectAllLabel.textContent = 'Select All';
@@ -5731,6 +5744,11 @@ SDH.Chat = (() => {
       const muteModal = document.getElementById('muteNotificationsModal');
       if (muteModal && !muteModal.classList.contains('hidden')) {
         closeMuteModal();
+        return;
+      }
+      const detailsModal = document.getElementById('messageDetailsModal');
+      if (detailsModal && !detailsModal.classList.contains('hidden')) {
+        detailsModal.classList.add('hidden');
         return;
       }
       if (selectedMessages.size > 0) {
@@ -9135,47 +9153,145 @@ SDH.Chat = (() => {
     }
   }
 
-  async function showGroupMessageDetails(messageId) {
+  function _formatInfoTimestamp(isoStr) {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    const timePart = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    return sameDay ? `Today, ${timePart}` : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${timePart}`;
+  }
+
+  function _renderInfoRecipientRow(person, isoTimestamp, isReadStatus) {
+    const label = person.display_name || person.username || 'User';
+    const avatarHtml = person.avatar_url
+      ? `<img src="${escapeHtml(person.avatar_url)}" class="w-8 h-8 rounded-full object-cover flex-shrink-0" alt="">`
+      : `<div class="w-8 h-8 rounded-full bg-divine-surface border border-divine-border/70 flex items-center justify-center text-xs font-bold text-divine-gold flex-shrink-0">${escapeHtml(label.charAt(0).toUpperCase())}</div>`;
+    const tsLabel = _formatInfoTimestamp(isoTimestamp);
+    const subStatus = isReadStatus
+      ? (tsLabel ? `Seen ${tsLabel}` : 'Seen')
+      : (tsLabel ? `Delivered ${tsLabel}` : 'Delivered');
+    const subClass = isReadStatus ? 'text-sky-500' : 'text-divine-muted';
+    const subHandle = (person.display_name && person.username && person.display_name !== person.username)
+      ? ` <span class="text-[10px] font-normal text-divine-muted/75">@${escapeHtml(person.username)}</span>`
+      : '';
+
+    return `
+      <div class="flex items-center gap-3 bg-divine-surface/70 border border-divine-border/40 p-2.5 rounded-xl min-w-0">
+        ${avatarHtml}
+        <div class="flex-1 min-w-0">
+          <p class="text-xs font-semibold text-divine-text truncate">${escapeHtml(label)}${subHandle}</p>
+          <p class="text-[11px] ${subClass} truncate">${escapeHtml(subStatus)}</p>
+        </div>
+      </div>`;
+  }
+
+  function showSelectedMessageInfo() {
+    if (selectedMessages.size !== 1 || !activeUser) return;
+    const [meta] = selectedMessages.values();
+    if (!meta || !meta.isFromMe || _isSelfChat(activeUser)) return;
+    const isGroup = Boolean(activeUser.startsWith('group_'));
+    clearMessageSelection();
+    showGroupMessageDetails(meta.id, isGroup, meta);
+  }
+
+  async function showGroupMessageDetails(messageId, forceIsGroup = null, selectedMeta = null) {
     const modal = document.getElementById('messageDetailsModal');
     const listEl = document.getElementById('mdReadersList');
+    const delivEl = document.getElementById('mdDeliveredList');
+    const readersCountEl = document.getElementById('mdReadersCount');
+    const delivCountEl = document.getElementById('mdDeliveredCount');
+    const sentAtEl = document.getElementById('mdSentAt');
+    const previewWrap = document.getElementById('mdMessagePreviewWrap');
+    const previewEl = document.getElementById('mdMessagePreview');
+    const pendingEl = document.getElementById('mdPendingNotice');
     if (!modal || !listEl) return;
 
-    listEl.innerHTML = '<div class="text-center text-xs text-white/50 py-4">Loading...</div>';
+    const isGroup = forceIsGroup !== null
+      ? Boolean(forceIsGroup)
+      : Boolean(activeUser && activeUser.startsWith('group_'));
+
+    const row = document.getElementById(`msg-${messageId}`);
+    const meta = selectedMeta || _extractRowMetadata(row);
+
+    if (sentAtEl) sentAtEl.textContent = row?.dataset?.timestamp ? `Sent ${_formatInfoTimestamp(row.dataset.timestamp)}` : '';
+    if (previewWrap && previewEl) {
+      const previewTxt = meta ? _formatReplyPreviewText({
+        message_type: meta.messageType,
+        message: meta.rawText,
+        original_filename: meta.originalFilename,
+        location_name: meta.locationName,
+        is_view_once: meta.isViewOnce,
+        storage_deleted: meta.storageDeleted,
+      }) : '';
+      previewEl.textContent = previewTxt;
+      previewWrap.classList.toggle('hidden', !previewTxt);
+    }
+
+    if (readersCountEl) readersCountEl.textContent = '...';
+    if (delivCountEl) delivCountEl.textContent = '...';
+    if (pendingEl) {
+      pendingEl.textContent = '';
+      pendingEl.classList.add('hidden');
+    }
+    listEl.innerHTML = '<div class="text-center text-xs text-divine-muted py-3">Loading...</div>';
+    if (delivEl) delivEl.innerHTML = '';
     modal.classList.remove('hidden');
 
     try {
-      const res = await fetch(`/messaging/api/groups/messages/${messageId}/reads/`);
-      if (!res.ok) throw new Error('Failed to fetch details');
-      const data = await res.json();
+      const endpoint = isGroup
+        ? `/messaging/api/groups/messages/${messageId}/reads/`
+        : `/messaging/api/message/${messageId}/info/`;
+      const res = await fetch(endpoint);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to load message info');
 
-      listEl.innerHTML = '';
-      if (!data.readers || data.readers.length === 0) {
-        listEl.innerHTML = '<div class="text-center text-xs text-white/50 py-4">Not read by anyone yet.</div>';
-        return;
+      if (sentAtEl && data.sent_at) {
+        sentAtEl.textContent = `Sent ${_formatInfoTimestamp(data.sent_at)}`;
       }
 
-      data.readers.forEach(reader => {
-        const div = document.createElement('div');
-        div.className = 'flex items-center gap-3 bg-black/20 p-2 rounded-lg mb-2';
+      const readers = Array.isArray(data.readers) ? data.readers : [];
+      const deliveredTo = Array.isArray(data.delivered_to) ? data.delivered_to : [];
 
-        let avatarHtml = `<div class="w-8 h-8 rounded-full bg-divine-surface flex items-center justify-center text-xs font-bold text-divine-gold shrink-0">${reader.username.charAt(0).toUpperCase()}</div>`;
-        if (reader.avatar_url) avatarHtml = `<img src="${reader.avatar_url}" class="w-8 h-8 rounded-full object-cover shrink-0">`;
+      if (readersCountEl) readersCountEl.textContent = String(readers.length);
+      if (delivCountEl) delivCountEl.textContent = String(deliveredTo.length);
 
-        const timeStr = new Date(reader.read_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        div.innerHTML = `
-            ${avatarHtml}
-            <div class="flex-1 min-w-0">
-              <p class="text-xs font-medium text-divine-text truncate">${reader.username}</p>
-              <p class="text-[10px] text-blue-400 flex items-center gap-1">
-                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg>
-                Read at ${timeStr}
-              </p>
-            </div>
-          `;
-        listEl.appendChild(div);
-      });
+      if (readers.length === 0) {
+        listEl.innerHTML = '<p class="text-xs text-divine-muted/75 px-1 py-1.5">Not read by anyone yet.</p>';
+      } else {
+        listEl.innerHTML = readers.map(r => _renderInfoRecipientRow(r, r.read_at, true)).join('');
+      }
+
+      if (delivEl) {
+        if (deliveredTo.length === 0) {
+          const fallbackMsg = !isGroup && readers.length > 0
+            ? 'Already delivered and seen.'
+            : (isGroup && readers.length > 0 && Number(data.pending_count || 0) === 0
+              ? 'Everyone in this group has already read this message.'
+              : 'No pending deliveries recorded.');
+          delivEl.innerHTML = `<p class="text-xs text-divine-muted/75 px-1 py-1.5">${fallbackMsg}</p>`;
+        } else {
+          delivEl.innerHTML = deliveredTo.map(d => _renderInfoRecipientRow(d, d.delivered_at, false)).join('');
+        }
+      }
+
+      if (pendingEl) {
+        const pending = Number(data.pending_count || 0);
+        if (pending > 0) {
+          pendingEl.textContent = isGroup
+            ? `${pending} member${pending > 1 ? 's' : ''} yet to receive`
+            : 'Not delivered yet';
+          pendingEl.classList.remove('hidden');
+        } else {
+          pendingEl.classList.add('hidden');
+        }
+      }
     } catch (err) {
-      listEl.innerHTML = `<div class="text-center text-xs text-red-400/80 py-4">${err.message}</div>`;
+      if (readersCountEl) readersCountEl.textContent = '0';
+      if (delivCountEl) delivCountEl.textContent = '0';
+      listEl.innerHTML = `<div class="text-center text-xs text-red-400 py-3">${escapeHtml(err.message)}</div>`;
+      if (delivEl) delivEl.innerHTML = '';
     }
   }
 
@@ -9370,6 +9486,7 @@ SDH.Chat = (() => {
     deleteGroupFromSidebar,
     loadGroupHistory,
     showGroupMessageDetails,
+    showSelectedMessageInfo,
     toggleKebabMenu,
     handleCallButtonClick,
     initiateGroupCall,

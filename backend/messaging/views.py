@@ -3676,33 +3676,104 @@ def group_info(request, group_id):
 @login_required
 @require_GET
 def group_message_reads(request, message_id):
-    """Get list of users who have read and received a specific group message."""
-    msg = get_object_or_404(GroupMessage, id=message_id)
+    """Get list of users who have read and received a specific group message (sender only)."""
+    msg = get_object_or_404(GroupMessage.objects.select_related('group', 'sender'), id=message_id)
     if not GroupMembership.objects.filter(group=msg.group, user=request.user).exists():
         return JsonResponse({'error': 'Not a member of this group.'}, status=403)
-        
-    reads = GroupMessageRead.objects.filter(message=msg).select_related('user', 'user__profile')
+    if msg.sender_id != request.user.id:
+        return JsonResponse({'error': 'Only the message sender can view message details.'}, status=403)
+
+    reads = (
+        GroupMessageRead.objects
+        .filter(message=msg)
+        .exclude(user_id=msg.sender_id)
+        .select_related('user', 'user__profile')
+        .order_by('-read_at')
+    )
     readers = []
-    read_user_ids = set()
+    read_user_ids = {msg.sender_id}
     for r in reads:
         read_user_ids.add(r.user_id)
+        prof = getattr(r.user, 'profile', None)
         readers.append({
             'username': r.user.username,
+            'display_name': (prof.display_name if prof and prof.display_name else r.user.username),
             'read_at': r.read_at.isoformat(),
-            'avatar_url': r.user.profile.avatar_url if hasattr(r.user, 'profile') and r.user.profile.avatar_url else '',
+            'avatar_url': prof.avatar_url if prof and prof.avatar_url else '',
         })
 
     from .models import GroupMessageDelivery
-    delivs = GroupMessageDelivery.objects.filter(message=msg).exclude(user_id__in=read_user_ids).select_related('user', 'user__profile')
+    delivs = (
+        GroupMessageDelivery.objects
+        .filter(message=msg)
+        .exclude(user_id__in=read_user_ids)
+        .select_related('user', 'user__profile')
+        .order_by('-delivered_at')
+    )
     delivered_to = []
     for d in delivs:
+        prof = getattr(d.user, 'profile', None)
         delivered_to.append({
             'username': d.user.username,
+            'display_name': (prof.display_name if prof and prof.display_name else d.user.username),
             'delivered_at': d.delivered_at.isoformat(),
-            'avatar_url': d.user.profile.avatar_url if hasattr(d.user, 'profile') and d.user.profile.avatar_url else '',
+            'avatar_url': prof.avatar_url if prof and prof.avatar_url else '',
         })
-        
-    return JsonResponse({'readers': readers, 'delivered_to': delivered_to})
+
+    total_recipients = GroupMembership.objects.filter(group=msg.group).exclude(user_id=msg.sender_id).count()
+    pending_count = max(0, total_recipients - len(readers) - len(delivered_to))
+
+    return JsonResponse({
+        'is_group': True,
+        'message_id': msg.id,
+        'sent_at': msg.timestamp.isoformat(),
+        'readers': readers,
+        'delivered_to': delivered_to,
+        'total_recipients': total_recipients,
+        'pending_count': pending_count,
+    })
+
+
+@login_required
+@require_GET
+def direct_message_info(request, message_id):
+    """Get delivery and read details for a specific direct message (sender only)."""
+    msg = get_object_or_404(Message.objects.select_related('sender', 'receiver', 'receiver__profile'), id=message_id)
+    if msg.sender_id != request.user.id:
+        return JsonResponse({'error': 'Only the message sender can view message details.'}, status=403)
+
+    readers = []
+    delivered_to = []
+    total_recipients = 0
+    pending_count = 0
+
+    if msg.receiver_id and msg.receiver_id != msg.sender_id:
+        total_recipients = 1
+        peer = msg.receiver
+        prof = getattr(peer, 'profile', None)
+        peer_info = {
+            'username': peer.username,
+            'display_name': (prof.display_name if prof and prof.display_name else peer.username),
+            'avatar_url': prof.avatar_url if prof and prof.avatar_url else '',
+        }
+        if msg.is_read:
+            read_ts = msg.read_at or msg.delivered_at or msg.timestamp
+            readers.append({**peer_info, 'read_at': read_ts.isoformat()})
+        elif msg.is_delivered:
+            deliv_ts = msg.delivered_at or msg.timestamp
+            delivered_to.append({**peer_info, 'delivered_at': deliv_ts.isoformat()})
+        else:
+            pending_count = 1
+
+    return JsonResponse({
+        'is_group': False,
+        'message_id': msg.id,
+        'sent_at': msg.timestamp.isoformat(),
+        'readers': readers,
+        'delivered_to': delivered_to,
+        'total_recipients': total_recipients,
+        'pending_count': pending_count,
+    })
 
 
 @login_required

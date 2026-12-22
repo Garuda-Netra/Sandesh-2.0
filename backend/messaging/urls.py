@@ -46,6 +46,7 @@ urlpatterns = [
     path('api/message/<int:message_id>/delete-for-all/', views.delete_for_all, name='delete_for_all'),
     path('api/message/<int:message_id>/edit/', views.edit_message, name='edit_message'),
     path('api/message/<int:message_id>/view-once-opened/', views.mark_view_once_opened, name='mark_view_once_opened'),
+    path('api/message/<int:message_id>/info/', views.direct_message_info, name='direct_message_info'),
     # Clear all chat history
     path('api/clear-chat/<str:username>/', views.clear_chat, name='clear_chat'),
     

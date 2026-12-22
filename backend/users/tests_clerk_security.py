@@ -1270,7 +1270,7 @@ class WebSocketSecurityTests(TransactionTestCase):
 
         # CSS fallback clamp + updated script cache-busters
         self.assertIn('max-width: calc(100vw - 1.5rem) !important;', chat_html)
-        self.assertIn("js/chat.js' %}?v=9.7", chat_html)
+        self.assertIn("js/chat.js' %}?v=9.8", chat_html)
         self.assertIn("js/mediaViewer.js' %}?v=1.8", chat_html)
 
     def test_frameless_bubble_right_alignment_and_realtime_clear_chat(self):
@@ -1440,7 +1440,7 @@ class WebSocketSecurityTests(TransactionTestCase):
             'id="forwardMessageModal"',
             'id="multiDeleteModal"',
             '.sdh-msg-row.sdh-msg-selected',
-            "js/chat.js' %}?v=9.7",
+            "js/chat.js' %}?v=9.8",
             "js/fileUpload.js' %}?v=2.4",
             "js/locationShare.js' %}?v=2.7",
         ):
@@ -1725,7 +1725,7 @@ class WebSocketSecurityTests(TransactionTestCase):
             'id="muteNotifyOnMentionCb"',
             'id="muteUnmuteBtn"',
             'sdh-muted-chats-data',
-            "js/chat.js' %}?v=9.7",
+            "js/chat.js' %}?v=9.8",
         ):
             self.assertIn(token, chat_html)
 
@@ -1835,3 +1835,106 @@ class WebSocketSecurityTests(TransactionTestCase):
         self.assertFalse(r_unmute.json()['is_muted'])
         self.assertFalse(MutedChat.objects.filter(user=alice, muted_group=grp).exists())
         self.assertFalse(GroupMembership.objects.get(group=grp, user=alice).muted)
+
+    def test_selection_info_button_group_and_personal_message_receipts(self):
+        """Verify sender-only selection Info (i) button and Read/Delivered receipts in both personal DM and group chats."""
+        from messaging.models import GroupMessageDelivery, GroupMessageRead
+
+        base_dir = settings.BASE_DIR.parent
+        chat_js = (base_dir / 'frontend/static/js/chat.js').read_text(encoding='utf-8')
+        chat_html = (base_dir / 'frontend/templates/messaging/chat.html').read_text(encoding='utf-8')
+        views_py = (base_dir / 'backend/messaging/views.py').read_text(encoding='utf-8')
+        urls_py = (base_dir / 'backend/messaging/urls.py').read_text(encoding='utf-8')
+
+        blocked_brand = ''.join(('what', 'sapp'))
+        for fname, txt in (
+            ('chat.js', chat_js),
+            ('chat.html', chat_html),
+            ('views.py', views_py),
+            ('urls.py', urls_py),
+        ):
+            self.assertNotIn(blocked_brand, txt.lower(), msg=f'Forbidden string found in {fname}')
+
+        # Header selection bar & modal UI checks
+        for token in (
+            'id="selInfoBtn"',
+            'onclick="SDH.Chat.showSelectedMessageInfo()"',
+            'id="mdSentAt"',
+            'id="mdMessagePreviewWrap"',
+            'id="mdReadersList"',
+            'id="mdDeliveredList"',
+            'id="mdPendingNotice"',
+            "js/chat.js' %}?v=9.8",
+        ):
+            self.assertIn(token, chat_html)
+
+        for token in (
+            'function showSelectedMessageInfo()',
+            'function _renderInfoRecipientRow(',
+            'single.isFromMe',
+            '/messaging/api/message/${messageId}/info/',
+            '/messaging/api/groups/messages/${messageId}/reads/',
+        ):
+            self.assertIn(token, chat_js)
+
+        sender = User.objects.create_user(username='info_sender', email='is@example.com', password='Password!99')
+        peer_a = User.objects.create_user(username='info_peera', email='ipa@example.com', password='Password!99')
+        peer_b = User.objects.create_user(username='info_peerb', email='ipb@example.com', password='Password!99')
+        peer_c = User.objects.create_user(username='info_peerc', email='ipc@example.com', password='Password!99')
+        for u in (sender, peer_a, peer_b, peer_c):
+            UserProfile.objects.get_or_create(user=u)
+
+        sender_client = Client()
+        peer_a_client = Client()
+        self.assertEqual(sender_client.post(reverse('users:login'), {'username': 'info_sender', 'password': 'Password!99'}).status_code, 302)
+        self.assertEqual(peer_a_client.post(reverse('users:login'), {'username': 'info_peera', 'password': 'Password!99'}).status_code, 302)
+
+        # 1. Personal DM receipts (sender-only)
+        dm_msg = Message.objects.create(sender=sender, receiver=peer_a, message='Hey personal info check', message_type='text')
+        self.assertEqual(peer_a_client.get(reverse('messaging:direct_message_info', kwargs={'message_id': dm_msg.id})).status_code, 403)
+
+        r_pending = sender_client.get(reverse('messaging:direct_message_info', kwargs={'message_id': dm_msg.id}))
+        self.assertEqual(r_pending.status_code, 200)
+        self.assertEqual(r_pending.json()['readers'], [])
+        self.assertEqual(r_pending.json()['delivered_to'], [])
+        self.assertEqual(r_pending.json()['pending_count'], 1)
+
+        now = timezone.now()
+        dm_msg.is_delivered = True
+        dm_msg.delivered_at = now
+        dm_msg.save(update_fields=['is_delivered', 'delivered_at'])
+        r_deliv = sender_client.get(reverse('messaging:direct_message_info', kwargs={'message_id': dm_msg.id})).json()
+        self.assertEqual([d['username'] for d in r_deliv['delivered_to']], [peer_a.username])
+        self.assertEqual(r_deliv['readers'], [])
+        self.assertEqual(r_deliv['pending_count'], 0)
+
+        dm_msg.is_read = True
+        dm_msg.read_at = now + timedelta(seconds=30)
+        dm_msg.save(update_fields=['is_read', 'read_at'])
+        r_read = sender_client.get(reverse('messaging:direct_message_info', kwargs={'message_id': dm_msg.id})).json()
+        self.assertEqual([r['username'] for r in r_read['readers']], [peer_a.username])
+        self.assertEqual(r_read['delivered_to'], [])
+        self.assertEqual(r_read['pending_count'], 0)
+
+        # 2. Group receipts (sender-only, Read By + Delivered To + remaining pending)
+        grp = Group.objects.create(name='Info Receipt Group', created_by=sender)
+        GroupMembership.objects.create(group=grp, user=sender, role=GroupMembership.ROLE_OWNER)
+        GroupMembership.objects.create(group=grp, user=peer_a, role=GroupMembership.ROLE_MEMBER)
+        GroupMembership.objects.create(group=grp, user=peer_b, role=GroupMembership.ROLE_MEMBER)
+        GroupMembership.objects.create(group=grp, user=peer_c, role=GroupMembership.ROLE_MEMBER)
+
+        grp_msg = GroupMessage.objects.create(group=grp, sender=sender, message='Group receipt check', message_type='text')
+        GroupMessageDelivery.objects.create(message=grp_msg, user=peer_a)
+        GroupMessageDelivery.objects.create(message=grp_msg, user=peer_b)
+        GroupMessageRead.objects.create(message=grp_msg, user=peer_a)
+
+        # Non-sender member cannot view sender's read/delivered info
+        self.assertEqual(peer_a_client.get(reverse('messaging:group_message_reads', kwargs={'message_id': grp_msg.id})).status_code, 403)
+
+        r_grp = sender_client.get(reverse('messaging:group_message_reads', kwargs={'message_id': grp_msg.id}))
+        self.assertEqual(r_grp.status_code, 200)
+        g_data = r_grp.json()
+        self.assertEqual([r['username'] for r in g_data['readers']], [peer_a.username])
+        self.assertEqual([d['username'] for d in g_data['delivered_to']], [peer_b.username])
+        self.assertEqual(g_data['total_recipients'], 3)
+        self.assertEqual(g_data['pending_count'], 1)
