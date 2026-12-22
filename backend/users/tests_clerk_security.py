@@ -1239,7 +1239,7 @@ class WebSocketSecurityTests(TransactionTestCase):
             connections.close_all()
 
     def test_long_filename_mobile_overflow_and_full_chat_display(self):
-        """Verify narrow bars auto-shorten long filenames cleanly while chat file cards wrap full names inside bubbles."""
+        """Verify narrow bars AND chat file cards auto-shorten long filenames cleanly while preserving full title & download name."""
         base_dir = settings.BASE_DIR.parent
         chat_js = (base_dir / 'frontend/static/js/chat.js').read_text(encoding='utf-8')
         viewer_js = (base_dir / 'frontend/static/js/mediaViewer.js').read_text(encoding='utf-8')
@@ -1254,9 +1254,9 @@ class WebSocketSecurityTests(TransactionTestCase):
         self.assertIn('${escapeHtml(_shortenFilename(f.name, 26))}', chat_js)
         self.assertIn('shortenFilename: _shortenFilename', chat_js)
 
-        # Chat message file bubbles preserve full originalFilename with safe wrapping
-        self.assertIn('break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>', chat_js)
-        self.assertNotIn('text-slate-900 dark:text-slate-100 truncate" title="${escapeHtml(originalFilename)}"', chat_js)
+        # Chat message file bubbles display shortened filename with full title tooltip & safe wrapping
+        self.assertIn('break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>', chat_js)
+        self.assertNotIn('title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>', chat_js)
 
         # Media viewer header/cards shorten long filenames while preserving full tooltip & safe mobile bounds
         self.assertIn('function _formatDisplayName(', viewer_js)
@@ -1264,7 +1264,7 @@ class WebSocketSecurityTests(TransactionTestCase):
 
         # CSS fallback clamp + updated script cache-busters
         self.assertIn('max-width: calc(100vw - 1.5rem) !important;', chat_html)
-        self.assertIn("js/chat.js' %}?v=9.3", chat_html)
+        self.assertIn("js/chat.js' %}?v=9.4", chat_html)
         self.assertIn("js/mediaViewer.js' %}?v=1.7", chat_html)
 
     def test_frameless_bubble_right_alignment_and_realtime_clear_chat(self):

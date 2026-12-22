@@ -1702,7 +1702,7 @@ SDH.Chat = (() => {
     const notice = customNotice || `This ${labelMap[kind] || 'file'} has been deleted by developer/admin due to storage shortage.`;
     const safeNotice = escapeHtml(notice);
     const titleHtml = origName
-      ? `<p class="text-xs font-semibold text-amber-800 dark:text-amber-300 break-all whitespace-normal leading-snug max-w-full" title="${escapeHtml(origName)}">${escapeHtml(origName)}</p>`
+      ? `<p class="text-xs font-semibold text-amber-800 dark:text-amber-300 break-all whitespace-normal leading-snug max-w-full" title="${escapeHtml(origName)}">${escapeHtml(_shortenFilename(origName, 26))}</p>`
       : '';
     return `
       <div class="media-msg file-msg w-[280px] sm:w-[330px] max-w-full min-w-0 cursor-pointer select-none"
@@ -3455,7 +3455,7 @@ SDH.Chat = (() => {
                   <svg class="w-5 h-5 ml-0.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>
                   <p class="text-xs text-purple-600 dark:text-purple-400 font-medium">Video · Tap to play</p>
                 </div>
                 <button type="button"
@@ -3475,7 +3475,7 @@ SDH.Chat = (() => {
                         border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
               <span class="text-2xl select-none flex-shrink-0">🎬</span>
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>
                 <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Video</p>
               </div>
             </div>
@@ -3488,7 +3488,7 @@ SDH.Chat = (() => {
             <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
               <div class="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 font-bold text-xs shadow-xs">FILE</div>
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>
                 <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Ready to save</p>
               </div>
               <a href="${fileData}" download="${escapeHtml(originalFilename)}" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all flex-shrink-0">Save</a>
@@ -3513,7 +3513,7 @@ SDH.Chat = (() => {
                   PDF
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>
                   <p class="text-xs text-rose-600 dark:text-rose-400 font-medium">PDF · Tap to preview</p>
                 </div>
                 <button type="button"
@@ -3539,7 +3539,7 @@ SDH.Chat = (() => {
                   🎵
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>
                   <p class="text-xs text-amber-600 dark:text-amber-400 font-medium">Audio · Tap to play</p>
                 </div>
                 <button type="button"
@@ -3564,7 +3564,7 @@ SDH.Chat = (() => {
                 📄
               </div>
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>
                 <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Tap to open / download</p>
               </div>
               <button type="button"
@@ -3583,7 +3583,7 @@ SDH.Chat = (() => {
           <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
             <span class="text-2xl select-none flex-shrink-0">📄</span>
             <div class="min-w-0 flex-1">
-              <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug block max-w-full" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+              <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug block max-w-full" title="${escapeHtml(originalFilename)}">${escapeHtml(_shortenFilename(originalFilename, 26))}</p>
               <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">File</p>
             </div>
           </div>
