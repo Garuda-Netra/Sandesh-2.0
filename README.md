@@ -4,7 +4,7 @@
 
 **Real-Time Messaging · Zero-Knowledge E2EE · WebRTC Calls · 24h Moments · Vyasa AI**
 
-> *"True communication isn't just about sending packets across a wire — it's about trust, privacy, and genuine human connection."*
+> *"True communication isn't just about sending packets across a wire - it's about trust, privacy, and genuine human connection."*
 
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Django](https://img.shields.io/badge/Django-5.2-092E20?style=for-the-badge&logo=django&logoColor=white)](https://www.djangoproject.com/)
