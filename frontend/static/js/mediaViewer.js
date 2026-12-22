@@ -208,18 +208,47 @@ SDH.MediaViewer = (() => {
     return cacheBlob(fileId, finalBlob, mimeType, resolvedName);
   }
 
-  // ── Zoom & Pan Logic for Images ───────────────────────────────────────────
+  // ── Zoom & Pan Logic for Images and PDFs ──────────────────────────────────
+  function _supportsZoomControls(category = activeMedia?.category) {
+    if (category === 'image') return true;
+    if (category === 'pdf' && !_shouldUseMobilePdfCard()) return true;
+    return false;
+  }
+
+  function _syncZoomControlsVisibility(category) {
+    if (!zoomControlsEl) return;
+    if (_supportsZoomControls(category)) {
+      zoomControlsEl.classList.remove('hidden');
+      zoomControlsEl.classList.add('flex');
+      zoomControlsEl.style.display = 'flex';
+      if (zoomLevelEl) zoomLevelEl.textContent = `${Math.round(currentZoom * 100)}%`;
+    } else {
+      zoomControlsEl.classList.add('hidden');
+      zoomControlsEl.classList.remove('flex');
+      zoomControlsEl.style.display = 'none';
+    }
+  }
+
   function applyZoom() {
     const img = document.getElementById('mpImage');
-    if (!img) return;
+    if (img) {
+      if (currentZoom <= 1.0) {
+        panX = 0;
+        panY = 0;
+      }
 
-    if (currentZoom <= 1.0) {
-      panX = 0;
-      panY = 0;
+      img.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${currentZoom})`;
+      img.style.cursor = currentZoom > 1.0 ? (isDragging ? 'grabbing' : 'grab') : 'zoom-in';
     }
 
-    img.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${currentZoom})`;
-    img.style.cursor = currentZoom > 1.0 ? (isDragging ? 'grabbing' : 'grab') : 'zoom-in';
+    const pdfFrame = document.getElementById('mpPdfFrame');
+    if (pdfFrame) {
+      const widthPct = Math.round(currentZoom * 100);
+      pdfFrame.style.width = `${widthPct}%`;
+      pdfFrame.style.minWidth = `${widthPct}%`;
+      pdfFrame.style.height = currentZoom > 1.0 ? `${widthPct}%` : '100%';
+      pdfFrame.style.margin = currentZoom < 1.0 ? '0 auto' : '';
+    }
 
     if (zoomLevelEl) {
       zoomLevelEl.textContent = `${Math.round(currentZoom * 100)}%`;
@@ -227,20 +256,23 @@ SDH.MediaViewer = (() => {
   }
 
   function zoomIn() {
+    if (!_supportsZoomControls()) return;
     currentZoom = Math.min(4.0, +(currentZoom + 0.25).toFixed(2));
     applyZoom();
   }
 
   function zoomOut() {
+    if (!_supportsZoomControls()) return;
     currentZoom = Math.max(0.5, +(currentZoom - 0.25).toFixed(2));
     applyZoom();
   }
 
   function resetZoom() {
+    if (!_supportsZoomControls()) return;
     if (currentZoom !== 1.0) {
       currentZoom = 1.0;
     } else {
-      currentZoom = 2.0;
+      currentZoom = activeMedia?.category === 'pdf' ? 1.5 : 2.0;
     }
     panX = 0;
     panY = 0;
@@ -419,17 +451,9 @@ SDH.MediaViewer = (() => {
       metaEl.textContent = `${category.toUpperCase()} · ${mimeType || 'Document'}`;
     }
 
-    // Toggle zoom controls (images only)
-    if (zoomControlsEl) {
-      if (category === 'image') {
-        zoomControlsEl.classList.remove('hidden');
-        zoomControlsEl.classList.add('flex');
-        if (zoomLevelEl) zoomLevelEl.textContent = '100%';
-      } else {
-        zoomControlsEl.classList.add('hidden');
-        zoomControlsEl.classList.remove('flex');
-      }
-    }
+    // Toggle zoom controls (images and desktop PDFs only; hidden for video/mp4/audio/text)
+    currentZoom = 1.0;
+    _syncZoomControlsVisibility(category);
 
     // Reveal modal with smooth fade-in
     modalEl.classList.remove('hidden');
@@ -472,7 +496,11 @@ SDH.MediaViewer = (() => {
     if (containerEl) containerEl.innerHTML = '';
     if (downloadBtnEl) downloadBtnEl.style.display = 'none';
     if (openTabBtnEl) openTabBtnEl.style.display = 'none';
-    if (zoomControlsEl) zoomControlsEl.classList.add('hidden');
+    if (zoomControlsEl) {
+      zoomControlsEl.classList.add('hidden');
+      zoomControlsEl.classList.remove('flex');
+      zoomControlsEl.style.display = 'none';
+    }
 
     const msg = notice || 'This file has been deleted by developer/admin due to storage shortage.';
     const errSubEl = document.getElementById('mpErrorSub');
@@ -556,11 +584,13 @@ SDH.MediaViewer = (() => {
 
       containerEl.innerHTML = `
         <div class="w-[95vw] max-w-5xl h-[82vh] rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-white flex flex-col relative">
-          <iframe id="mpPdfFrame"
-                  src="${blobUrl}#view=FitH&toolbar=1"
-                  class="w-full flex-1 border-0 block"
-                  title="${_escape(fileName)}">
-          </iframe>
+          <div id="mpPdfViewport" class="flex-1 w-full overflow-auto bg-neutral-900/10 relative">
+            <iframe id="mpPdfFrame"
+                    src="${blobUrl}#view=FitH&toolbar=1"
+                    class="w-full h-full border-0 block"
+                    title="${_escape(fileName)}">
+            </iframe>
+          </div>
           <div class="p-2.5 bg-[#0f0f13] border-t border-white/10 text-center text-xs text-white/70 flex items-center justify-between gap-2 px-3 sm:px-4 flex-shrink-0 min-w-0">
             <span class="flex-1 min-w-0 truncate text-left font-mono text-white/80 text-xs" title="${_escape(fileName)}">${_escape(fileName)}</span>
             <div class="flex items-center gap-2 flex-shrink-0">
@@ -571,6 +601,8 @@ SDH.MediaViewer = (() => {
             </div>
           </div>
         </div>`;
+      currentZoom = 1.0;
+      applyZoom();
       return;
     }
 
@@ -670,6 +702,7 @@ SDH.MediaViewer = (() => {
     }
 
     if (viewportEl) viewportEl.onwheel = null;
+    _syncZoomControlsVisibility(null);
 
     modalEl.classList.add('opacity-0');
     setTimeout(() => {
@@ -762,17 +795,17 @@ SDH.MediaViewer = (() => {
       e.preventDefault();
       close();
     } else if (e.key === '+' || e.key === '=') {
-      if (activeMedia?.category === 'image') {
+      if (_supportsZoomControls()) {
         e.preventDefault();
         zoomIn();
       }
     } else if (e.key === '-' || e.key === '_') {
-      if (activeMedia?.category === 'image') {
+      if (_supportsZoomControls()) {
         e.preventDefault();
         zoomOut();
       }
     } else if (e.key === '0') {
-      if (activeMedia?.category === 'image') {
+      if (_supportsZoomControls()) {
         e.preventDefault();
         resetZoom();
       }

@@ -5253,7 +5253,7 @@ def chat_media_api(request):
         messages_to_process = list(qs[:300])
 
     elif target_user:
-        other_user = User.objects.filter(username__iexact=target_user).first()
+        other_user = request.user if target_user == 'saved' else User.objects.filter(username__iexact=target_user).first()
         if not other_user:
             return JsonResponse({'error': 'User not found.'}, status=404)
         
@@ -5519,7 +5519,11 @@ def starred_messages_api(request):
     target_user = request.GET.get('target_user', '').strip()
     group_id = request.GET.get('group_id', '').strip()
 
-    qs = StarredMessage.objects.filter(user=request.user).select_related(
+    qs = StarredMessage.objects.filter(user=request.user).exclude(
+        message__hidden_for_users=request.user
+    ).exclude(
+        group_message__hidden_for_users=request.user
+    ).select_related(
         'message__sender__profile', 'message__receiver__profile',
         'group_message__group', 'group_message__sender__profile'
     ).order_by('-created_at')
@@ -5531,11 +5535,15 @@ def starred_messages_api(request):
         except ValueError:
             pass
     elif target_user:
-        other_user = User.objects.filter(username=target_user).first()
+        other_user = request.user if target_user == 'saved' else User.objects.filter(username__iexact=target_user).first()
         if other_user:
-            qs = qs.filter(
-                Q(message__sender=other_user) | Q(message__receiver=other_user)
-            )
+            if other_user == request.user:
+                qs = qs.filter(message__sender=request.user, message__receiver=request.user)
+            else:
+                qs = qs.filter(
+                    Q(message__sender=request.user, message__receiver=other_user)
+                    | Q(message__sender=other_user, message__receiver=request.user)
+                )
 
     starred_list = []
     for sm in qs:

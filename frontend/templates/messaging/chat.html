@@ -1808,14 +1808,22 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
-          <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <span id="selectionCountNumber"
-              class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-2 rounded-full text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">
+              class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-2 rounded-full text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 flex-shrink-0">
               0
             </span>
-            <span class="hidden sm:inline text-xs font-semibold tracking-wide" style="color:var(--c-text)">
+            <span class="hidden sm:inline text-xs font-semibold tracking-wide flex-shrink-0" style="color:var(--c-text)">
               selected
             </span>
+            <button id="selSelectAllBtn" type="button" onclick="SDH.Chat.toggleSelectAllMessages()"
+              title="Select all messages" aria-label="Select all messages" aria-pressed="false"
+              class="sdh-liquid-btn btn-secondary !px-2 !py-1 sm:!px-2.5 sm:!py-1.5 flex items-center gap-1 text-[11px] font-semibold flex-shrink-0 transition-all active:scale-95 whitespace-nowrap">
+              <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span id="selSelectAllLabel">Select All</span>
+            </button>
           </div>
         </div>
 
@@ -2953,9 +2961,9 @@
 
     <!-- Right: Controls -->
     <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-      <!-- Image Zoom Controls (hidden for non-images) -->
-      <div id="mpZoomControls"
-        class="hidden sm:flex items-center bg-white/10 rounded-xl p-1 border border-white/10 mr-1">
+      <!-- Zoom Controls (images and PDF previews only; never shown for video/audio/other) -->
+      <div id="mpZoomControls" style="display:none"
+        class="hidden items-center bg-white/10 rounded-xl p-1 border border-white/10 mr-1">
         <button type="button" onclick="SDH.MediaViewer.zoomOut()"
           class="w-7 h-7 flex items-center justify-center rounded-lg text-white/70 hover:text-white hover:bg-white/15 transition-all text-sm font-bold active:scale-95"
           title="Zoom Out (-)">−</button>
@@ -4989,10 +4997,10 @@
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="{% static 'js/locationShare.js' %}?v=2.7"></script>
-<script src="{% static 'js/chat.js' %}?v=9.5"></script>
+<script src="{% static 'js/chat.js' %}?v=9.6"></script>
 <script src="{% static 'js/moments.js' %}?v=3.3"></script>
 <script src="{% static 'js/fileUpload.js' %}?v=2.4"></script>
-<script src="{% static 'js/mediaViewer.js' %}?v=1.7"></script>
+<script src="{% static 'js/mediaViewer.js' %}?v=1.8"></script>
 <script src="{% static 'js/websocket.js' %}?v=2.0"></script>
 <script src="{% static 'js/e2eCrypto.js' %}?v=1.1"></script>
 <script src="{% static 'js/chatLock.js' %}?v=1.0"></script>

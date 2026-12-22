@@ -4340,7 +4340,9 @@ SDH.Chat = (() => {
     document.getElementById('kebabGroupOptions')?.classList.add('hidden');
     document.getElementById('kebabUserOptions')?.classList.remove('hidden');
     const viewProf = document.getElementById('kebabViewProfileText');
-    if (viewProf) viewProf.textContent = 'View Profile';
+    if (viewProf) {
+      viewProf.textContent = _isSelfChat(username) ? 'Media, Starred & Info' : 'View Profile';
+    }
     if (_isSelfChat(username)) {
       document.getElementById('voiceCallBtn')?.classList.add('hidden');
       document.getElementById('videoCallBtn')?.classList.add('hidden');
@@ -4984,6 +4986,15 @@ SDH.Chat = (() => {
     };
   }
 
+  function _getSelectableMessageRows() {
+    const container = document.getElementById('messagesContainer');
+    if (!container) return [];
+    return Array.from(container.querySelectorAll('.sdh-msg-row[data-message-id]')).filter(row => {
+      const msgId = row.dataset.messageId;
+      return msgId && !String(msgId).startsWith('temp_');
+    });
+  }
+
   function _updateSelectionHeader() {
     const count = selectedMessages.size;
     const container = document.getElementById('messagesContainer');
@@ -4994,6 +5005,8 @@ SDH.Chat = (() => {
     const countEl = document.getElementById('selectionCountNumber');
     const replyBtn = document.getElementById('selReplyBtn');
     const forwardBtn = document.getElementById('selForwardBtn');
+    const selectAllBtn = document.getElementById('selSelectAllBtn');
+    const selectAllLabel = document.getElementById('selSelectAllLabel');
 
     if (count > 0) {
       container?.classList.add('sdh-selection-active');
@@ -5002,6 +5015,16 @@ SDH.Chat = (() => {
       selectionLeft?.classList.remove('hidden');
       selectionBar?.classList.remove('hidden');
       if (countEl) countEl.textContent = String(count);
+
+      if (selectAllBtn) {
+        const rows = _getSelectableMessageRows();
+        const allSelected = rows.length > 0 && rows.every(row => selectedMessages.has(String(row.dataset.messageId)));
+        if (selectAllLabel) selectAllLabel.textContent = allSelected ? 'Unselect All' : 'Select All';
+        selectAllBtn.title = allSelected ? 'Unselect all messages' : 'Select all messages';
+        selectAllBtn.setAttribute('aria-pressed', allSelected ? 'true' : 'false');
+        selectAllBtn.classList.toggle('btn-ancient', allSelected);
+        selectAllBtn.classList.toggle('btn-secondary', !allSelected);
+      }
 
       if (replyBtn) {
         if (count === 1) {
@@ -5023,12 +5046,39 @@ SDH.Chat = (() => {
       selectionLeft?.classList.add('hidden');
       selectionBar?.classList.add('hidden');
       normalLeft?.classList.remove('hidden');
+      if (selectAllBtn) {
+        if (selectAllLabel) selectAllLabel.textContent = 'Select All';
+        selectAllBtn.setAttribute('aria-pressed', 'false');
+        selectAllBtn.classList.remove('btn-ancient');
+        selectAllBtn.classList.add('btn-secondary');
+      }
       if (activeUser) {
         callButtons?.classList.remove('hidden');
       } else {
         callButtons?.classList.add('hidden');
       }
     }
+  }
+
+  function toggleSelectAllMessages() {
+    const rows = _getSelectableMessageRows();
+    if (!rows.length) {
+      clearMessageSelection();
+      return;
+    }
+    const allSelected = rows.every(row => selectedMessages.has(String(row.dataset.messageId)));
+    if (allSelected) {
+      clearMessageSelection();
+      return;
+    }
+    _closeAllMsgMenus();
+    rows.forEach(row => {
+      const meta = _extractRowMetadata(row);
+      if (!meta) return;
+      selectedMessages.set(meta.id, meta);
+      row.classList.add('sdh-msg-selected');
+    });
+    _updateSelectionHeader();
   }
 
   function toggleMessageSelection(rowOrId) {
@@ -6176,7 +6226,6 @@ SDH.Chat = (() => {
 
   async function showUserProfile(username, userId, options = {}) {
     if (!username) return;
-    if (username === window.SDH_DATA.currentUser) return;
 
     // Close context menus
     _closeAllUserMenus();
@@ -6322,11 +6371,11 @@ SDH.Chat = (() => {
       }
 
       // Update basic names
-      displayNameEl.textContent = data.display_name || (isGroup ? 'Group Chat' : data.username);
+      const isMe = data.username === (window.SDH_DATA?.currentUser || '');
+      displayNameEl.textContent = isMe ? 'Saved Messages' : (data.display_name || (isGroup ? 'Group Chat' : data.username));
       usernameEl.textContent = isGroup ? `Group Chat` : `@${data.username}`;
 
       // Update bio & sensitive contacts (strictly protected for non-friends)
-      const isMe = data.username === (window.SDH_DATA?.currentUser || '');
       const isNotFriend = (!isGroup && !isMe && data.is_friend === false);
 
       if (isNotFriend) {
@@ -6335,6 +6384,12 @@ SDH.Chat = (() => {
         bioEl.classList.remove('text-divine-text');
         emailEl.textContent = '🔒 Friends only';
         phoneEl.textContent = '🔒 Friends only';
+      } else if (isMe) {
+        bioEl.textContent = data.bio || 'Personal notes, media & bookmarked items (only visible to you)';
+        bioEl.classList.remove('text-divine-muted');
+        bioEl.classList.add('text-divine-text');
+        emailEl.textContent = data.email || 'Private workspace';
+        phoneEl.textContent = data.phone_number || 'Only visible to you';
       } else {
         bioEl.textContent = data.bio ? data.bio : (isGroup ? 'No description provided.' : 'No biography provided.');
         if (!data.bio || data.bio === 'No description provided.') {
@@ -6361,11 +6416,15 @@ SDH.Chat = (() => {
         isBlocked = userItem.dataset.blocked === '1' || userItem.dataset.chatBlocked === '1';
       }
 
-      if (isGroup) {
+      if (isGroup || isMe) {
         if (statusWrapper) statusWrapper.classList.add('hidden');
         if (statusTextContainer) statusTextContainer.classList.add('hidden');
         avatarWrapper.style.borderColor = 'rgba(255,255,255,0.05)';
         avatarWrapper.style.boxShadow = 'none';
+        if (isMe && lastSeenEl) {
+          lastSeenEl.classList.remove('hidden');
+          lastSeenEl.textContent = 'Only visible to you';
+        }
       } else {
         if (statusWrapper) statusWrapper.classList.remove('hidden');
         if (statusTextContainer) statusTextContainer.classList.remove('hidden');
@@ -6494,11 +6553,27 @@ SDH.Chat = (() => {
           if (defaultActions) defaultActions.classList.remove('hidden');
           if (navigationSuite) navigationSuite.classList.remove('hidden');
           if (messageBtn) {
+            if (!messageBtn.dataset.defaultHtml) {
+              messageBtn.dataset.defaultHtml = messageBtn.innerHTML;
+            }
             messageBtn.classList.remove('hidden');
-            messageBtn.onclick = () => {
-              modal.classList.add('hidden');
-              selectUser(data.username, userId);
-            };
+            if (isMe) {
+              messageBtn.innerHTML = `
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                </svg>
+                Account Profile`;
+              messageBtn.onclick = () => {
+                window.location.href = '/profile/';
+              };
+            } else {
+              messageBtn.innerHTML = messageBtn.dataset.defaultHtml;
+              messageBtn.onclick = () => {
+                modal.classList.add('hidden');
+                selectUser(data.username, userId);
+              };
+            }
           }
         }
       }
@@ -6540,10 +6615,6 @@ SDH.Chat = (() => {
   /** Triggered by clicking the active chat header */
   function showActiveUserProfile() {
     if (!activeUser || !activeUserId) return;
-    if (_isSelfChat(activeUser)) {
-      window.location.href = '/profile/';
-      return;
-    }
     showUserProfile(activeUser, activeUserId);
   }
 
@@ -6600,7 +6671,7 @@ SDH.Chat = (() => {
       targetUser: targetUser || null,
       groupId: groupId || null,
       isGroup: Boolean(groupId),
-      displayName: groupId ? (document.getElementById('upmDisplayName')?.textContent || 'Group Chat') : (targetUser || 'User')
+      displayName: groupId ? (document.getElementById('upmDisplayName')?.textContent || 'Group Chat') : (_isSelfChat(targetUser) ? 'Saved Messages' : (targetUser || 'User'))
     };
     selectedStorageIds.clear();
 
@@ -7165,6 +7236,8 @@ SDH.Chat = (() => {
     if (subEl) {
       if (currentProfileTarget.isGroup) {
         subEl.textContent = currentProfileTarget.displayName || 'Group Chat';
+      } else if (_isSelfChat(currentProfileTarget.targetUser)) {
+        subEl.textContent = `Saved Messages (@${currentProfileTarget.targetUser})`;
       } else {
         subEl.textContent = currentProfileTarget.targetUser ? `@${currentProfileTarget.targetUser}` : 'Active Chat';
       }
@@ -7763,7 +7836,8 @@ SDH.Chat = (() => {
             if (item.is_group && item.group_id) {
               item.content = await window.SDH.E2E.decryptGroupMessage(item.content, item.encryption_iv, item.group_id);
             } else {
-              item.content = await window.SDH.E2E.decrypt(item.content, item.encryption_iv, item.sender);
+              const peerName = targetUser || item.sender;
+              item.content = await window.SDH.E2E.decrypt(item.content, item.encryption_iv, peerName);
             }
           } catch (e) {
             // Keep original content if decryption fails
@@ -9074,6 +9148,7 @@ SDH.Chat = (() => {
     // Message Hold-Selection, Direct Reply, Forward & Multi-Delete
     clearMessageSelection,
     toggleMessageSelection,
+    toggleSelectAllMessages,
     replyToSelectedMessage,
     setReplyTarget,
     cancelReplyMessage,

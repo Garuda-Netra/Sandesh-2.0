@@ -1261,11 +1261,17 @@ class WebSocketSecurityTests(TransactionTestCase):
         # Media viewer header/cards shorten long filenames while preserving full tooltip & safe mobile bounds
         self.assertIn('function _formatDisplayName(', viewer_js)
         self.assertIn('max-w-[calc(100vw-2rem)]', viewer_js)
+        self.assertIn('function _supportsZoomControls(', viewer_js)
+        self.assertIn("if (category === 'image') return true;", viewer_js)
+        self.assertIn("if (category === 'pdf' && !_shouldUseMobilePdfCard()) return true;", viewer_js)
+        self.assertIn('id="mpPdfViewport"', viewer_js)
+        self.assertNotIn('id="mpZoomControls"\n        class="hidden sm:flex', chat_html)
+        self.assertIn('id="mpZoomControls" style="display:none"', chat_html)
 
         # CSS fallback clamp + updated script cache-busters
         self.assertIn('max-width: calc(100vw - 1.5rem) !important;', chat_html)
-        self.assertIn("js/chat.js' %}?v=9.5", chat_html)
-        self.assertIn("js/mediaViewer.js' %}?v=1.7", chat_html)
+        self.assertIn("js/chat.js' %}?v=9.6", chat_html)
+        self.assertIn("js/mediaViewer.js' %}?v=1.8", chat_html)
 
     def test_frameless_bubble_right_alignment_and_realtime_clear_chat(self):
         """Verify frameless cards align flush right without fit-content shift and Clear All Chat works in real time."""
@@ -1424,6 +1430,8 @@ class WebSocketSecurityTests(TransactionTestCase):
         # 3. Hold-anywhere selection bar, reply banner, forward & multi-delete UI + JS handlers
         for token in (
             'id="chatSelectionLeft"',
+            'id="selSelectAllBtn"',
+            'id="selSelectAllLabel"',
             'id="selectionActionBar"',
             'id="selReplyBtn"',
             'id="selForwardBtn"',
@@ -1432,7 +1440,7 @@ class WebSocketSecurityTests(TransactionTestCase):
             'id="forwardMessageModal"',
             'id="multiDeleteModal"',
             '.sdh-msg-row.sdh-msg-selected',
-            "js/chat.js' %}?v=9.5",
+            "js/chat.js' %}?v=9.6",
             "js/fileUpload.js' %}?v=2.4",
             "js/locationShare.js' %}?v=2.7",
         ):
@@ -1441,6 +1449,7 @@ class WebSocketSecurityTests(TransactionTestCase):
         for token in (
             'function _initMessageSelection()',
             'function toggleMessageSelection(',
+            'function toggleSelectAllMessages()',
             'function replyToSelectedMessage()',
             'function openForwardModal()',
             'function executeForwardMessages()',
@@ -1664,6 +1673,27 @@ class WebSocketSecurityTests(TransactionTestCase):
                 dummy_field = MagicMock()
                 dummy_field.name = 'files/shared_forward_sample.png'
                 self.assertFalse(await asyncio.to_thread(lambda: delete_media_from_storage(dummy_field)))
+
+                # Saved Messages Media + Starred strict isolation (cannot leak other DMs into Saved Messages)
+                saved_file = await asyncio.to_thread(lambda: Message.objects.filter(sender=alice, receiver=alice, is_forwarded=True, message_type='image').first())
+                saved_txt = await asyncio.to_thread(lambda: Message.objects.create(sender=alice, receiver=alice, message='My private starred note https://sandesh.local/docs', message_type='text'))
+                from messaging.models import StarredMessage
+                await asyncio.to_thread(lambda: StarredMessage.objects.create(user=alice, message=dm_orig))
+                await asyncio.to_thread(lambda: StarredMessage.objects.create(user=alice, message=saved_txt))
+
+                saved_stars = await asyncio.to_thread(
+                    lambda: alice_client.get(reverse('messaging:starred_messages_api'), {'target_user': alice.username}).json()
+                )
+                self.assertEqual([s['message_id'] for s in saved_stars['starred_messages']], [saved_txt.id])
+
+                saved_media = await asyncio.to_thread(
+                    lambda: alice_client.get(reverse('messaging:chat_media_api'), {'target_user': alice.username}).json()
+                )
+                self.assertIn(saved_file.id, [v['message_id'] for v in saved_media['visual_assets']])
+                self.assertTrue(any('sandesh.local/docs' in lk['url'] for lk in saved_media['web_links']))
+                self.assertNotIn(dm_orig.id, [s['message_id'] for s in saved_stars['starred_messages']])
+                self.assertIn('Media, Starred & Info', chat_js)
+                self.assertNotIn("if (username === window.SDH_DATA.currentUser) return;", chat_js)
             finally:
                 for c in (comm_alice, comm_bob, comm_grp_bob):
                     try:
