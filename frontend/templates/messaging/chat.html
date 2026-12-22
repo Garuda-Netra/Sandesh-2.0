@@ -169,9 +169,23 @@
     border: none !important;
     box-shadow: none !important;
     border-radius: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
     width: fit-content !important;
     max-width: 100% !important;
     box-sizing: border-box !important;
+  }
+
+  .msg-bubble-sender.msg-bubble-frameless,
+  .msg-bubble-sender.msg-bubble-media {
+    align-items: flex-end !important;
+    align-self: flex-end !important;
+  }
+
+  .msg-bubble-receiver.msg-bubble-frameless,
+  .msg-bubble-receiver.msg-bubble-media {
+    align-items: flex-start !important;
+    align-self: flex-start !important;
   }
 
   .media-msg,
@@ -2294,12 +2308,12 @@
     </div>
 
     <!-- Heading -->
-    <h3 class="text-base font-semibold text-center text-divine-text mb-2">
+    <h3 id="clearChatModalTitle" class="text-base font-semibold text-center text-divine-text mb-2">
       Clear All Chat
     </h3>
 
     <!-- Body -->
-    <p class="text-sm text-center text-divine-muted leading-relaxed mb-6">
+    <p id="clearChatModalBody" class="text-sm text-center text-divine-muted leading-relaxed mb-6">
       This will permanently delete <strong class="text-divine-text">all messages</strong>
       in this conversation for both participants, including any shared files.
       This action cannot be undone.
@@ -2311,7 +2325,7 @@
         class="sdh-liquid-btn btn-secondary flex-1">
         <span>Cancel</span>
       </button>
-      <button onclick="SDH.Chat.executeClearChat()" class="sdh-liquid-btn btn-danger flex-1">
+      <button id="clearChatConfirmBtn" onclick="SDH.Chat.executeClearChat()" class="sdh-liquid-btn btn-danger flex-1">
         <span>Clear All</span>
       </button>
     </div>
@@ -4640,7 +4654,7 @@
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="{% static 'js/locationShare.js' %}?v=2.6"></script>
-<script src="{% static 'js/chat.js' %}?v=9.2"></script>
+<script src="{% static 'js/chat.js' %}?v=9.3"></script>
 <script src="{% static 'js/moments.js' %}?v=3.3"></script>
 <script src="{% static 'js/fileUpload.js' %}?v=2.3"></script>
 <script src="{% static 'js/mediaViewer.js' %}?v=1.7"></script>

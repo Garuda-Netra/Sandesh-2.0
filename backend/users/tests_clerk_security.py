@@ -1264,5 +1264,124 @@ class WebSocketSecurityTests(TransactionTestCase):
 
         # CSS fallback clamp + updated script cache-busters
         self.assertIn('max-width: calc(100vw - 1.5rem) !important;', chat_html)
-        self.assertIn("js/chat.js' %}?v=9.2", chat_html)
+        self.assertIn("js/chat.js' %}?v=9.3", chat_html)
         self.assertIn("js/mediaViewer.js' %}?v=1.7", chat_html)
+
+    def test_frameless_bubble_right_alignment_and_realtime_clear_chat(self):
+        """Verify frameless cards align flush right without fit-content shift and Clear All Chat works in real time."""
+        base_dir = settings.BASE_DIR.parent
+        chat_js = (base_dir / 'frontend/static/js/chat.js').read_text(encoding='utf-8')
+        chat_html = (base_dir / 'frontend/templates/messaging/chat.html').read_text(encoding='utf-8')
+
+        # 1. No percentage inside width:min(...) that expands fit-content bubbles and pushes cards off-right
+        self.assertNotIn('w-[min(270px,100%)]', chat_js)
+        self.assertNotIn('max-w-[min(280px,100%)]', chat_js)
+        self.assertIn('w-[270px] sm:w-[320px] max-w-full min-w-0', chat_js)
+        self.assertIn('msg-bubble-sender msg-bubble-frameless items-end self-end', chat_js)
+        self.assertIn('.msg-bubble-sender.msg-bubble-frameless', chat_html)
+        self.assertIn('align-items: flex-end !important;', chat_html)
+
+        # 2. Frontend clear chat handles DM, Saved Messages, Group modal, CSRF fallback & dedupe
+        self.assertIn('clearChatConfirmBtn', chat_html)
+        self.assertIn('function _getCsrfToken()', chat_js)
+        self.assertIn('credentials: \'same-origin\'', chat_js)
+        self.assertIn('_recentClearEvents', chat_js)
+        self.assertNotIn("confirm('Are you sure you want to clear your chat history for this group?", chat_js)
+
+        # 3. End-to-end DB delete + real-time WebSocket broadcast for 1-on-1 DM, Saved Messages, and Groups
+        alice = User.objects.create_user(username='clr_alice', email='clra@example.com', password='Password!99')
+        bob = User.objects.create_user(username='clr_bob', email='clrb@example.com', password='Password!99')
+        UserProfile.objects.get_or_create(user=alice)
+        UserProfile.objects.get_or_create(user=bob)
+
+        Message.objects.create(sender=alice, receiver=bob, message='Hello Bob', message_type='text')
+        Message.objects.create(sender=bob, receiver=alice, message='Hi Alice', message_type='text')
+        Message.objects.create(
+            sender=alice,
+            receiver=alice,
+            message='',
+            original_filename='Alwar_Police_Cyber_Internship_APCSIP2026-000287.pdf',
+            mime_type='application/pdf',
+            message_type='file',
+        )
+        group = Group.objects.create(name='Clear Group Test', created_by=alice)
+        GroupMembership.objects.create(group=group, user=alice, role=GroupMembership.ROLE_OWNER)
+        GroupMessage.objects.create(group=group, sender=alice, message='Group secret note', message_type='text')
+
+        alice_client = Client()
+        bob_client = Client()
+        self.assertEqual(alice_client.post(reverse('users:login'), {'username': 'clr_alice', 'password': 'Password!99'}).status_code, 302)
+        self.assertEqual(bob_client.post(reverse('users:login'), {'username': 'clr_bob', 'password': 'Password!99'}).status_code, 302)
+
+        async def scenario():
+            comm_alice = WebsocketCommunicator(
+                asgi_application,
+                f'/ws/chat/{bob.id}/',
+                headers=self._ws_headers_for_client(alice_client),
+            )
+            comm_bob = WebsocketCommunicator(
+                asgi_application,
+                f'/ws/chat/{alice.id}/',
+                headers=self._ws_headers_for_client(bob_client),
+            )
+            ok_a, _ = await comm_alice.connect()
+            ok_b, _ = await comm_bob.connect()
+            self.assertTrue(ok_a and ok_b)
+            try:
+                await asyncio.sleep(0.05)
+                for c in (comm_alice, comm_bob):
+                    while not await c.receive_nothing(timeout=0.05):
+                        await c.receive_json_from()
+
+                # DM Clear All Chat -> wipes DB and emits chat_cleared in real time to both users
+                r_dm = await asyncio.to_thread(
+                    lambda: alice_client.post(reverse('messaging:clear_chat', kwargs={'username': bob.username}))
+                )
+                self.assertEqual(r_dm.status_code, 200)
+                self.assertEqual(r_dm.json()['status'], 'ok')
+                self.assertGreaterEqual(r_dm.json()['deleted'], 2)
+
+                ev_a = await comm_alice.receive_json_from(timeout=2)
+                ev_b = await comm_bob.receive_json_from(timeout=2)
+                self.assertEqual(ev_a['type'], 'chat_cleared')
+                self.assertEqual(ev_b['type'], 'chat_cleared')
+                self.assertEqual(ev_b['cleared_by'], alice.username)
+                self.assertEqual(ev_b['other_user'], bob.username)
+                # Ensure no duplicate echo on same socket
+                self.assertTrue(await comm_bob.receive_nothing(timeout=0.1))
+
+                dm_left = await asyncio.to_thread(
+                    lambda: Message.objects.filter(sender__in=[alice, bob], receiver__in=[alice, bob]).exclude(sender=alice, receiver=alice).count()
+                )
+                self.assertEqual(dm_left, 0)
+
+                # Saved Messages Clear All Chat (using 'saved' alias + own username) -> wipes DB & emits WS
+                r_saved = await asyncio.to_thread(
+                    lambda: alice_client.post(reverse('messaging:clear_chat', kwargs={'username': alice.username}))
+                )
+                self.assertEqual(r_saved.status_code, 200)
+                self.assertEqual(r_saved.json()['deleted'], 1)
+                ev_saved = await comm_alice.receive_json_from(timeout=2)
+                self.assertEqual(ev_saved['type'], 'chat_cleared')
+                self.assertTrue(ev_saved['is_self_chat'])
+
+                # Group Clear Chat -> sets cleared_at and emits real-time chat_cleared
+                r_grp = await asyncio.to_thread(
+                    lambda: alice_client.post(reverse('messaging:clear_group_chat', kwargs={'group_id': group.id}))
+                )
+                self.assertEqual(r_grp.status_code, 200)
+                ev_grp = await comm_alice.receive_json_from(timeout=2)
+                self.assertEqual(ev_grp['type'], 'chat_cleared')
+                self.assertEqual(ev_grp['group_id'], group.id)
+            finally:
+                for c in (comm_alice, comm_bob):
+                    try:
+                        await c.disconnect()
+                    except Exception:
+                        pass
+                await self._cleanup_presence_tasks()
+
+        try:
+            async_to_sync(scenario)()
+        finally:
+            connections.close_all()

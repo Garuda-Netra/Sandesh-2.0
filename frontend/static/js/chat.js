@@ -401,6 +401,26 @@ SDH.Chat = (() => {
   const toastQueue = [];
   let isShowingToast = false;
   let editingMessageId = null;
+  let _isClearingChat = false;
+  let _clearChatAnimTimer = null;
+  let _chatRenderEpoch = 0;
+  const _recentClearEvents = new Map();
+
+  function _getCsrfToken() {
+    return window.SDH_DATA?.csrfToken || document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] || '';
+  }
+
+  function _getEmptyChatStateHtml(targetUsername) {
+    const isSelf = _isSelfChat(targetUsername);
+    const title = isSelf ? 'Saved Messages' : 'No messages yet';
+    const subtitle = isSelf ? 'Write notes and keep things handy' : 'Start a conversation';
+    return `
+      <div id="emptyState" class="flex flex-col items-center justify-center h-full text-center text-divine-muted py-16 animate-msg-appear">
+        <div class="text-5xl mb-4 opacity-20">&#x1F4AC;</div>
+        <p class="text-sm font-medium">${title}</p>
+        <p class="text-xs mt-2 opacity-50">${subtitle}</p>
+      </div>`;
+  }
 
   // Maps tempId â†’ null until server echo assigns real id
   const pendingAckMap = new Map();
@@ -1685,7 +1705,7 @@ SDH.Chat = (() => {
       ? `<p class="text-xs font-semibold text-amber-800 dark:text-amber-300 break-all whitespace-normal leading-snug max-w-full" title="${escapeHtml(origName)}">${escapeHtml(origName)}</p>`
       : '';
     return `
-      <div class="media-msg file-msg w-[min(280px,100%)] sm:w-[min(330px,100%)] max-w-full min-w-0 cursor-pointer select-none"
+      <div class="media-msg file-msg w-[280px] sm:w-[330px] max-w-full min-w-0 cursor-pointer select-none"
            onclick="SDH.Chat.showToast('${_esc(notice)}', 'warning')">
         <div class="flex items-start gap-2.5 p-3 rounded-2xl bg-amber-50/95 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-500/35 shadow-sm w-full box-border min-w-0">
           <div class="w-9 h-9 rounded-xl bg-amber-500/15 dark:bg-amber-500/20 border border-amber-500/30 flex items-center justify-center flex-shrink-0 text-amber-600 dark:text-amber-400 text-base">
@@ -2773,48 +2793,79 @@ SDH.Chat = (() => {
 
   /** Handles the real-time chat_cleared event for both participants or groups. */
   function handleChatCleared(data) {
-    const { cleared_by, other_user, group_id } = data;
-    const me = window.SDH_DATA.currentUser;
+    if (!data) return;
+    const { cleared_by, other_user, group_id, is_self_chat } = data;
+    const me = window.SDH_DATA?.currentUser || '';
 
     let partner = null;
     if (group_id) {
-      // For groups, the partner is group_X
       partner = 'group_' + group_id;
-      // Group chat clears are one-sided, so only process if I cleared it
-      if (cleared_by !== me) return;
+      // Group chat clears are one-sided, so only process for the initiating user
+      if (cleared_by && me && cleared_by !== me) return;
+    } else if (is_self_chat || (cleared_by === me && _isSelfChat(other_user))) {
+      partner = me;
     } else {
-      // For 1-on-1 chats
       partner = cleared_by === me ? other_user : cleared_by;
     }
 
-    if (activeUser !== partner) return;
+    if (!partner) return;
+
+    // Deduplicate rapid duplicate signals (e.g. optimistic HTTP clear + WS echo)
+    const dedupeKey = `${partner}:${cleared_by || me}`;
+    const nowMs = Date.now();
+    const lastTs = _recentClearEvents.get(dedupeKey) || 0;
+    if (nowMs - lastTs < 2500) {
+      return;
+    }
+    _recentClearEvents.set(dedupeKey, nowMs);
+
+    // Always clear stale unread counters for this conversation
+    if (unreadCounts[partner]) {
+      unreadCounts[partner] = 0;
+      updateUnreadBadge(partner);
+      updateDocumentTitle();
+    }
+
+    const isActiveMatch = (activeUser === partner) || (_isSelfChat(partner) && _isSelfChat(activeUser));
+    if (!isActiveMatch) return;
 
     renderedIds.clear();
     dateSeparators.clear();
+    pendingAckMap.clear();
+    cancelEditMessage();
+    _hideTypingBubble();
+    if (window.SDH?.MediaViewer?.close) {
+      try { window.SDH.MediaViewer.close(); } catch (_) {}
+    }
+
+    if (_clearChatAnimTimer) {
+      clearTimeout(_clearChatAnimTimer);
+      _clearChatAnimTimer = null;
+    }
+    const clearEpoch = ++_chatRenderEpoch;
+    const targetForEmpty = activeUser || partner;
 
     const container = document.getElementById('messagesContainer');
     if (container) {
-      // Apply smooth slide-away animation to all message elements
       const children = Array.from(container.children);
-      children.forEach(child => {
-        child.style.transition = 'all 0.4s cubic-bezier(0.4, 0, 0.2, 1)';
-        child.style.opacity = '0';
-        child.style.transform = 'translateY(20px) scale(0.95)';
-      });
+      if (children.length === 0) {
+        container.innerHTML = _getEmptyChatStateHtml(targetForEmpty);
+      } else {
+        children.forEach(child => {
+          child.style.transition = 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)';
+          child.style.opacity = '0';
+          child.style.transform = 'translateY(14px) scale(0.97)';
+        });
 
-      // Wait for animation, then clear and show empty state
-      setTimeout(() => {
-        container.innerHTML = `
-            <div class="flex flex-col items-center justify-center h-full text-center text-divine-muted py-16 animate-msg-appear">
-              <div class="text-5xl mb-4 opacity-20">&#x1F4AC;</div>
-              <p class="text-sm font-medium">No messages yet</p>
-              <p class="text-xs mt-2 opacity-50">Start a conversation</p>
-            </div>
-          `;
-      }, 400);
+        _clearChatAnimTimer = setTimeout(() => {
+          _clearChatAnimTimer = null;
+          if (_chatRenderEpoch !== clearEpoch) return;
+          container.innerHTML = _getEmptyChatStateHtml(targetForEmpty);
+        }, 260);
+      }
     }
 
-    if (!group_id && cleared_by !== me) {
+    if (!group_id && cleared_by && cleared_by !== me) {
       showToast(`${cleared_by} cleared the chat history.`, 'info');
     } else {
       showToast('Chat history cleared.', 'success');
@@ -2823,30 +2874,101 @@ SDH.Chat = (() => {
 
   /** Opens the Clear All Chat confirmation modal. */
   function _confirmClearChat() {
-    if (!activeUser) return;
-    document.getElementById('clearChatModal')?.classList.remove('hidden');
+    const target = activeUser || _resolveTargetUser()?.username;
+    if (!target) return;
+    if (!activeUser) activeUser = target;
+
+    const modal = document.getElementById('clearChatModal');
+    const titleEl = document.getElementById('clearChatModalTitle');
+    const bodyEl = document.getElementById('clearChatModalBody');
+    const btnEl = document.getElementById('clearChatConfirmBtn');
+
+    const isGroup = String(target).startsWith('group_');
+    const isSelf = !isGroup && _isSelfChat(target);
+
+    if (titleEl) {
+      titleEl.textContent = isGroup ? 'Clear Group Chat' : 'Clear All Chat';
+    }
+    if (bodyEl) {
+      if (isGroup) {
+        bodyEl.innerHTML = 'This will remove <strong class="text-divine-text">all existing messages</strong> in this group from your view. Other participants will still keep their history.';
+      } else if (isSelf) {
+        bodyEl.innerHTML = 'This will permanently delete <strong class="text-divine-text">all saved notes and files</strong> in your Saved Messages. This action cannot be undone.';
+      } else {
+        bodyEl.innerHTML = 'This will permanently delete <strong class="text-divine-text">all messages</strong> in this conversation for both participants, including any shared files. This action cannot be undone.';
+      }
+    }
+    if (btnEl) {
+      btnEl.disabled = false;
+      const span = btnEl.querySelector('span');
+      if (span) span.textContent = 'Clear All';
+    }
+
+    modal?.classList.remove('hidden');
   }
 
   /** POSTs the clear-chat request after user confirms. */
   async function executeClearChat() {
-    document.getElementById('clearChatModal')?.classList.add('hidden');
-    if (!activeUser) return;
+    if (_isClearingChat) return;
+    const target = activeUser || _resolveTargetUser()?.username;
+    if (!target) {
+      document.getElementById('clearChatModal')?.classList.add('hidden');
+      return;
+    }
+
+    const isGroup = String(target).startsWith('group_');
+    const resolvedGroupId = isGroup ? (activeUserId || parseInt(String(target).replace('group_', ''), 10)) : null;
+    const normalizedUser = (!isGroup && _isSelfChat(target)) ? (window.SDH_DATA?.currentUser || target) : target;
+
+    const btnEl = document.getElementById('clearChatConfirmBtn');
+    const btnSpan = btnEl?.querySelector('span');
+    _isClearingChat = true;
+    if (btnEl) btnEl.disabled = true;
+    if (btnSpan) btnSpan.textContent = 'Clearing...';
+
     try {
-      let endpointUrl = `/messaging/api/clear-chat/${activeUser}/`;
-      if (activeUser.startsWith('group_') && activeUserId) {
-        endpointUrl = `/messaging/api/groups/${activeUserId}/clear/`;
+      let endpointUrl;
+      if (isGroup && resolvedGroupId) {
+        endpointUrl = `/messaging/api/groups/${resolvedGroupId}/clear/`;
+      } else {
+        const base = window.SDH_DATA?.clearChatUrl || '/messaging/api/clear-chat/';
+        endpointUrl = `${base}${encodeURIComponent(normalizedUser)}/`;
       }
+
       const res = await fetch(endpointUrl, {
         method: 'POST',
-        headers: { 'X-CSRFToken': window.SDH_DATA.csrfToken, 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'X-CSRFToken': _getCsrfToken(),
+          'Content-Type': 'application/json',
+        },
       });
-      if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.error || res.statusText); }
+      if (!res.ok) {
+        let errMsg = `HTTP ${res.status}`;
+        const rawBody = await res.text().catch(() => '');
+        try {
+          const parsed = JSON.parse(rawBody);
+          errMsg = parsed.error || parsed.detail || errMsg;
+        } catch (_) {
+          if (res.status === 403) errMsg = 'Session or security token expired. Please refresh and try again.';
+        }
+        throw new Error(errMsg);
+      }
+
+      document.getElementById('clearChatModal')?.classList.add('hidden');
       handleChatCleared({
-        cleared_by: window.SDH_DATA.currentUser,
-        other_user: activeUser,
-        group_id: activeUser.startsWith('group_') ? activeUserId : null
+        cleared_by: window.SDH_DATA?.currentUser,
+        other_user: normalizedUser,
+        group_id: resolvedGroupId,
+        is_self_chat: !isGroup && _isSelfChat(normalizedUser),
       });
-    } catch (err) { showToast('Could not clear chat: ' + err.message, 'error'); }
+    } catch (err) {
+      showToast('Could not clear chat: ' + (err.message || 'Unknown error'), 'error');
+    } finally {
+      _isClearingChat = false;
+      if (btnEl) btnEl.disabled = false;
+      if (btnSpan) btnSpan.textContent = 'Clear All';
+    }
   }
 
   /** Map: date-label string → separator DOM element (one per date). */
@@ -2888,7 +3010,17 @@ SDH.Chat = (() => {
   function appendMessage(opts, targetContainer = null) {
     const container = targetContainer || document.getElementById('messagesContainer');
     if (!container) return;
-    if (!targetContainer) document.getElementById('emptyState')?.remove();
+    if (!targetContainer) {
+      ++_chatRenderEpoch;
+      if (_clearChatAnimTimer) {
+        clearTimeout(_clearChatAnimTimer);
+        _clearChatAnimTimer = null;
+        Array.from(container.children).forEach(el => {
+          if (el.style && el.style.opacity === '0') el.remove();
+        });
+      }
+      document.getElementById('emptyState')?.remove();
+    }
 
     const {
       sender, isFromMe, content, messageType,
@@ -3034,9 +3166,9 @@ SDH.Chat = (() => {
     const bubblePadding = isFrameless ? 'p-0' : 'px-3.5 py-2.5';
     const mediaBubbleClass = isFrameless ? 'msg-bubble-frameless' : '';
 
-    // Bubble style: normal → colored via custom.css (frameless messages have their own dedicated card or clean media display)
+    // Bubble style: normal → colored via custom.css (frameless messages align tightly without outer bubble decoration)
     const bubbleStyle = isFrameless
-      ? 'msg-bubble-frameless'
+      ? `${isFromMe ? 'msg-bubble-sender msg-bubble-frameless items-end self-end' : 'msg-bubble-receiver msg-bubble-frameless items-start self-start'} flex flex-col`
       : (isFromMe ? 'msg-bubble-sender' : 'msg-bubble-receiver');
 
     let repliedMomentHtml = '';
@@ -3231,7 +3363,7 @@ SDH.Chat = (() => {
     if (messageType === 'image') {
       if (fileData) {
         return `
-            <div class="media-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
+            <div class="media-msg w-auto max-w-[280px] sm:max-w-[340px] max-w-full min-w-0 flex flex-col box-border">
               <div class="relative group/img overflow-hidden rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border cursor-pointer select-none"
                    onclick="SDH.MediaViewer?.open({fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType || 'image/jpeg')}',messageType:'image',src:'${fileData}'})">
                 <img src="${fileData}"
@@ -3263,7 +3395,7 @@ SDH.Chat = (() => {
         }
 
         return `
-            <div class="media-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
+            <div class="media-msg w-auto max-w-[280px] sm:max-w-[340px] max-w-full min-w-0 flex flex-col box-border">
               <div class="relative group/img overflow-hidden rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border cursor-pointer select-none"
                    onclick="SDH.MediaViewer?.open({fileId:${fid},fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType || 'image/jpeg')}',messageType:'image',imgEl:this.querySelector('img')})">
                 <img src="" data-file-id="${fid}"
@@ -3291,7 +3423,7 @@ SDH.Chat = (() => {
             </div>`;
       }
       return `
-          <div class="media-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
+          <div class="media-msg w-auto max-w-[280px] sm:max-w-[340px] max-w-full min-w-0 flex flex-col box-border">
             <div class="relative overflow-hidden rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border cursor-pointer"
                  onclick="const img=this.querySelector('img'); if(img && img.src && img.src!=='#') SDH.MediaViewer?.open({fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType)}',messageType:'image',src:img.src});">
               <img src="#" data-mime="${_esc(mimeType)}"
@@ -3305,7 +3437,7 @@ SDH.Chat = (() => {
     if (messageType === 'video') {
       if (fileData) {
         return `
-            <div class="media-msg file-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
+            <div class="media-msg file-msg w-auto max-w-[280px] sm:max-w-[340px] max-w-full min-w-0 flex flex-col box-border">
               <div class="relative overflow-hidden rounded-2xl bg-black/10 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border">
                 <video src="${fileData}" controls class="w-full max-h-96 rounded-2xl object-contain block"></video>
               </div>
@@ -3314,7 +3446,7 @@ SDH.Chat = (() => {
       if (hasServerFile && fileId) {
         const fid = Number(fileId);
         return `
-            <div class="media-msg file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+            <div class="media-msg file-msg w-[270px] sm:w-[320px] max-w-full min-w-0">
               <div class="group/vid flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-purple-500/50 dark:hover:border-purple-500/50
                           shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
@@ -3338,7 +3470,7 @@ SDH.Chat = (() => {
             </div>`;
       }
       return `
-          <div class="media-msg file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+          <div class="media-msg file-msg w-[270px] sm:w-[320px] max-w-full min-w-0">
             <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                         border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
               <span class="text-2xl select-none flex-shrink-0">🎬</span>
@@ -3352,7 +3484,7 @@ SDH.Chat = (() => {
 
     if (fileData) {
       return `
-          <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+          <div class="file-msg w-[270px] sm:w-[320px] max-w-full min-w-0">
             <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
               <div class="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 font-bold text-xs shadow-xs">FILE</div>
               <div class="min-w-0 flex-1">
@@ -3372,7 +3504,7 @@ SDH.Chat = (() => {
 
       if (isPdf) {
         return `
-            <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+            <div class="file-msg w-[270px] sm:w-[320px] max-w-full min-w-0">
               <div class="group/pdf flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-rose-500/50 dark:hover:border-rose-500/50
                           shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
@@ -3398,7 +3530,7 @@ SDH.Chat = (() => {
 
       if (isAudio) {
         return `
-            <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+            <div class="file-msg w-[270px] sm:w-[320px] max-w-full min-w-0">
               <div class="group/aud flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-amber-500/50 dark:hover:border-amber-500/50
                           shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
@@ -3423,7 +3555,7 @@ SDH.Chat = (() => {
       }
 
       return `
-          <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+          <div class="file-msg w-[270px] sm:w-[320px] max-w-full min-w-0">
             <div class="group/doc flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                         border border-slate-200/80 dark:border-white/10 hover:border-blue-500/50 dark:hover:border-blue-500/50
                         shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
@@ -3447,7 +3579,7 @@ SDH.Chat = (() => {
           </div>`;
     }
     return `
-        <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+        <div class="file-msg w-[270px] sm:w-[320px] max-w-full min-w-0">
           <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
             <span class="text-2xl select-none flex-shrink-0">📄</span>
             <div class="min-w-0 flex-1">
@@ -4230,14 +4362,7 @@ SDH.Chat = (() => {
 
       if (messages.length === 0) {
         if (container) {
-          const title = _isSelfChat(username) ? 'Saved Messages' : 'No messages yet';
-          const subtitle = _isSelfChat(username) ? 'Write notes and keep things handy' : 'Start a conversation';
-          container.innerHTML = `
-              <div class="flex flex-col items-center justify-center h-full text-center text-divine-muted py-16">
-                <div class="text-5xl mb-4 opacity-20">&#x1F4AC;</div>
-                <p class="text-sm font-medium">${title}</p>
-                <p class="text-xs mt-2 opacity-50">${subtitle}</p>
-              </div>`;
+          container.innerHTML = _getEmptyChatStateHtml(username);
         }
         _setDefaultHeaderStatus();
         return;
@@ -7796,23 +7921,9 @@ SDH.Chat = (() => {
   }
 
   /** Clear Group Chat */
-  async function clearCurrentGroupChat() {
+  function clearCurrentGroupChat() {
     if (!activeUser?.startsWith('group_') || !activeUserId) return;
-    if (!confirm('Are you sure you want to clear your chat history for this group? This will only remove messages from your view.')) return;
-
-    try {
-      const res = await fetch(`/messaging/api/groups/${activeUserId}/clear/`, {
-        method: 'POST',
-        headers: {
-          'X-CSRFToken': window.SDH_DATA.csrfToken,
-          'Content-Type': 'application/json'
-        }
-      });
-      if (!res.ok) throw new Error('Forbidden or failed');
-      // UI cleared by chat_cleared WebSocket event
-    } catch (err) {
-      showToast('Could not clear chat: ' + err.message, 'error');
-    }
+    _confirmClearChat();
   }
 
   async function loadGroupHistory(groupId, groupName) {

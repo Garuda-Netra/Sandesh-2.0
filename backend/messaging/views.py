@@ -42,11 +42,14 @@ from .media_cleanup import (
     MOMENT_STORAGE_DELETED_MARKER,
     STORAGE_DELETED_MIME,
     cloudinary_public_id_variants,
+    delete_media_entries,
     delete_media_from_storage,
     detect_media_kind,
     get_cloudinary_credentials as _get_cloudinary_credentials,
     resolve_moment_media_url,
+    snapshot_field_file,
     storage_deleted_notice,
+    suppress_post_delete_media_cleanup,
     verify_cloudinary_asset_missing,
 )
 from users.models import UserProfile, Friendship, UserSettings
@@ -2035,45 +2038,59 @@ def edit_message(request, message_id):
 # ---------------------------------------------------------------------------
 # Clear All Chat
 # ---------------------------------------------------------------------------
+def _delete_chat_messages_fast(messages_qs):
+    """Bulk-delete Message rows and enqueue their storage assets once without double signals."""
+    media_entries = [
+        entry
+        for entry in (
+            snapshot_field_file(
+                m.file,
+                mime_type=getattr(m, 'mime_type', '') or '',
+                message_type=getattr(m, 'message_type', '') or '',
+                fallback_name=getattr(m, 'original_filename', '') or getattr(m, 'file_name', '') or '',
+            )
+            for m in messages_qs.exclude(file='').exclude(file=None)
+        )
+        if entry
+    ]
+    with suppress_post_delete_media_cleanup():
+        deleted_count, _ = messages_qs.delete()
+    delete_media_entries(media_entries, async_remote=True)
+    return deleted_count
+
+
 @login_required
 @require_POST
 def clear_chat(request, username):
     """
-    Hard-deletes every message exchanged between request.user and the given user.
-    Files stored on disk are removed before the DB rows are deleted.
-    A real-time broadcast tells both participants to wipe their chat UI.
+    Hard-deletes every message exchanged between request.user and the given user
+    (or Saved Messages when clearing self-chat).
+    DB deletion and real-time WebSocket broadcast happen immediately; remote storage
+    cleanup runs in background without blocking or duplicating deletions.
     """
-    other_user = get_object_or_404(User, username=username)
+    if username == 'saved':
+        other_user = request.user
+    else:
+        other_user = get_object_or_404(User, username=username)
 
     messages_qs = Message.objects.filter(
         Q(sender=request.user, receiver=other_user) |
         Q(sender=other_user, receiver=request.user)
     )
+    deleted_count = _delete_chat_messages_fast(messages_qs)
 
-    # Delete files from storage & Cloudinary to prevent orphan media
-    for msg in messages_qs.exclude(file='').exclude(file=None):
-        delete_media_from_storage(
-            msg.file,
-            mime_type=getattr(msg, 'mime_type', '') or '',
-            message_type=getattr(msg, 'message_type', '') or '',
-            fallback_name=getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
-        )
-
-    deleted_count, _ = messages_qs.delete()
-
-    # Broadcast real-time clear event to both users in the shared chat room and personal groups
-    lo, hi = sorted([request.user.id, other_user.id])
-    room_group = f'chat_{lo}__{hi}'
+    # Broadcast real-time clear event once per participant via their personal channel group
     try:
         channel_layer = get_channel_layer()
         payload = {
             'type': 'chat_cleared',
             'cleared_by': request.user.username,
             'other_user': other_user.username,
+            'is_self_chat': other_user.id == request.user.id,
         }
-        async_to_sync(channel_layer.group_send)(room_group, payload)
         async_to_sync(channel_layer.group_send)(f'user_chat_{request.user.id}', payload)
-        async_to_sync(channel_layer.group_send)(f'user_chat_{other_user.id}', payload)
+        if other_user.id != request.user.id:
+            async_to_sync(channel_layer.group_send)(f'user_chat_{other_user.id}', payload)
     except Exception:
         pass
 
@@ -4749,39 +4766,31 @@ def unlock_and_clear_chat(request):
         for lock in locks:
             if lock.is_self_chat:
                 messages_qs = Message.objects.filter(sender=request.user, receiver=request.user)
-                for msg in messages_qs.exclude(file='').exclude(file=None):
-                    try:
-                        if os.path.isfile(msg.file.path):
-                            os.remove(msg.file.path)
-                    except Exception:
-                        pass
-                messages_qs.delete()
+                _delete_chat_messages_fast(messages_qs)
+                try:
+                    async_to_sync(channel_layer.group_send)(
+                        f'user_chat_{request.user.id}',
+                        {'type': 'chat_cleared', 'cleared_by': request.user.username, 'other_user': request.user.username, 'is_self_chat': True},
+                    )
+                except Exception:
+                    pass
             elif lock.locked_user:
                 other_user = lock.locked_user
                 messages_qs = Message.objects.filter(
                     Q(sender=request.user, receiver=other_user) |
                     Q(sender=other_user, receiver=request.user)
                 )
-                for msg in messages_qs.exclude(file='').exclude(file=None):
-                    try:
-                        if os.path.isfile(msg.file.path):
-                            os.remove(msg.file.path)
-                    except Exception:
-                        pass
-                messages_qs.delete()
+                _delete_chat_messages_fast(messages_qs)
 
-                # Broadcast real-time clear event
-                lo, hi = sorted([request.user.id, other_user.id])
-                room_group = f'chat_{lo}__{hi}'
+                # Broadcast real-time clear event once per user via personal channel groups
                 try:
-                    async_to_sync(channel_layer.group_send)(
-                        room_group,
-                        {
-                            'type': 'chat_cleared',
-                            'cleared_by': request.user.username,
-                            'other_user': other_user.username,
-                        }
-                    )
+                    payload = {
+                        'type': 'chat_cleared',
+                        'cleared_by': request.user.username,
+                        'other_user': other_user.username,
+                    }
+                    async_to_sync(channel_layer.group_send)(f'user_chat_{request.user.id}', payload)
+                    async_to_sync(channel_layer.group_send)(f'user_chat_{other_user.id}', payload)
                 except Exception:
                     pass
 
@@ -4810,14 +4819,15 @@ def unlock_and_clear_chat(request):
     is_saved = (chat_type == 'saved' or target_id == 'saved' or target_id == request.user.username)
     if is_saved:
         messages_qs = Message.objects.filter(sender=request.user, receiver=request.user)
-        for msg in messages_qs.exclude(file='').exclude(file=None):
-            try:
-                if os.path.isfile(msg.file.path):
-                    os.remove(msg.file.path)
-            except Exception:
-                pass
-        messages_qs.delete()
+        _delete_chat_messages_fast(messages_qs)
         ChatLock.objects.filter(user=request.user, is_self_chat=True).delete()
+        try:
+            async_to_sync(channel_layer.group_send)(
+                f'user_chat_{request.user.id}',
+                {'type': 'chat_cleared', 'cleared_by': request.user.username, 'other_user': request.user.username, 'is_self_chat': True},
+            )
+        except Exception:
+            pass
         _unlock_session(request)
         locks = ChatLock.objects.filter(user=request.user)
         return JsonResponse({
@@ -4890,28 +4900,19 @@ def unlock_and_clear_chat(request):
         Q(sender=request.user, receiver=other_user) |
         Q(sender=other_user, receiver=request.user)
     )
-    for msg in messages_qs.exclude(file='').exclude(file=None):
-        try:
-            if os.path.isfile(msg.file.path):
-                os.remove(msg.file.path)
-        except Exception:
-            pass
-    messages_qs.delete()
+    _delete_chat_messages_fast(messages_qs)
 
     ChatLock.objects.filter(user=request.user, locked_user=other_user).delete()
 
-    # Broadcast real-time clear event
-    lo, hi = sorted([request.user.id, other_user.id])
-    room_group = f'chat_{lo}__{hi}'
+    # Broadcast real-time clear event once per participant
     try:
-        async_to_sync(channel_layer.group_send)(
-            room_group,
-            {
-                'type': 'chat_cleared',
-                'cleared_by': request.user.username,
-                'other_user': other_user.username,
-            }
-        )
+        payload = {
+            'type': 'chat_cleared',
+            'cleared_by': request.user.username,
+            'other_user': other_user.username,
+        }
+        async_to_sync(channel_layer.group_send)(f'user_chat_{request.user.id}', payload)
+        async_to_sync(channel_layer.group_send)(f'user_chat_{other_user.id}', payload)
     except Exception:
         pass
 

@@ -346,7 +346,9 @@ def auto_delete_message_media_on_delete(sender, instance, **kwargs):
     """
     Deletes the file attached to a Message from storage/Cloudinary when deleted.
     """
-    from .media_cleanup import delete_media_from_storage
+    from .media_cleanup import delete_media_from_storage, is_post_delete_cleanup_suppressed
+    if is_post_delete_cleanup_suppressed():
+        return
     if instance.file:
         delete_media_from_storage(
             instance.file,

@@ -6,12 +6,31 @@ whether remotely hosted assets have been removed by an administrator.
 import logging
 import os
 import re
+import threading
+from contextlib import contextmanager
 from urllib.parse import unquote, urlparse
 
 from django.conf import settings
 from django.core.files.storage import default_storage
 
 logger = logging.getLogger(__name__)
+
+_signal_cleanup_state = threading.local()
+
+
+def is_post_delete_cleanup_suppressed() -> bool:
+    return getattr(_signal_cleanup_state, 'depth', 0) > 0
+
+
+@contextmanager
+def suppress_post_delete_media_cleanup():
+    """Temporarily skip Message post_delete signal cleanup during bulk clear operations."""
+    depth = getattr(_signal_cleanup_state, 'depth', 0)
+    _signal_cleanup_state.depth = depth + 1
+    try:
+        yield
+    finally:
+        _signal_cleanup_state.depth = max(0, getattr(_signal_cleanup_state, 'depth', 1) - 1)
 
 STORAGE_DELETED_MIME = 'application/x-sdh-storage-deleted'
 MOMENT_STORAGE_DELETED_MARKER = '__SDH_STORAGE_DELETED__'
@@ -213,6 +232,112 @@ def _delete_local_file_variants(field_file, raw_name):
             pass
 
 
+def _destroy_cloudinary_asset(cloud_name, api_key, api_secret, candidates, raw_name):
+    """Best-effort Cloudinary deletion trying ordered (rt, dt, pid) candidates once."""
+    if not cloud_name or not candidates:
+        return False
+    try:
+        import cloudinary
+        import cloudinary.uploader
+
+        cloudinary.config(
+            cloud_name=cloud_name,
+            api_key=api_key,
+            api_secret=api_secret,
+            secure=True,
+        )
+        for rt, dt, pid in candidates:
+            try:
+                res = cloudinary.uploader.destroy(pid, resource_type=rt, type=dt, invalidate=True)
+                if isinstance(res, dict) and res.get('result') == 'ok':
+                    return True
+            except Exception as exc:
+                logger.debug("Cloudinary destroy attempt failed (%s/%s/%s): %s", rt, dt, pid, exc)
+    except Exception as exc:
+        logger.warning("Cloudinary destroy setup failed for %s: %s", raw_name, exc)
+    return False
+
+
+def snapshot_field_file(field_file, *, mime_type='', message_type='', fallback_name=''):
+    """Extract lightweight storage metadata before deleting a Message row in bulk."""
+    if not field_file:
+        return None
+    raw_name = str(getattr(field_file, 'name', '') or '')
+    if not raw_name or raw_name == MOMENT_STORAGE_DELETED_MARKER:
+        return None
+
+    local_path = None
+    try:
+        if hasattr(field_file, 'path'):
+            local_path = field_file.path
+    except Exception:
+        local_path = None
+
+    file_url = ''
+    try:
+        file_url = field_file.url or ''
+    except Exception:
+        file_url = ''
+
+    storage_obj = getattr(field_file, 'storage', None)
+    return {
+        'raw_name': raw_name,
+        'local_path': local_path,
+        'file_url': file_url,
+        'storage': storage_obj,
+        'mime_type': mime_type,
+        'message_type': message_type,
+        'fallback_name': fallback_name,
+    }
+
+
+def delete_media_entries(entries, *, async_remote=True):
+    """
+    Delete snapshotted media assets: local disk files are removed synchronously,
+    while remote Cloudinary deletions run in a daemon thread when async_remote=True
+    so bulk chat clearing returns and broadcasts immediately.
+    """
+    remote_jobs = []
+    cloud_name, api_key, api_secret = get_cloudinary_credentials()
+
+    for entry in entries or []:
+        if not entry:
+            continue
+        raw_name = entry.get('raw_name') or ''
+        local_path = entry.get('local_path')
+        if local_path and os.path.isfile(local_path):
+            try:
+                os.remove(local_path)
+            except Exception:
+                pass
+        _delete_local_file_variants(None, raw_name)
+
+        if cloud_name:
+            candidates = build_cloudinary_candidates(
+                raw_name,
+                file_url=entry.get('file_url') or '',
+                storage=entry.get('storage'),
+                mime_type=entry.get('mime_type') or '',
+                message_type=entry.get('message_type') or '',
+                fallback_name=entry.get('fallback_name') or '',
+            )
+            if candidates:
+                remote_jobs.append((candidates, raw_name))
+
+    if not remote_jobs:
+        return
+
+    def _run_remote():
+        for candidates, rname in remote_jobs:
+            _destroy_cloudinary_asset(cloud_name, api_key, api_secret, candidates, rname)
+
+    if async_remote:
+        t = threading.Thread(target=_run_remote, daemon=True)
+        t.start()
+    else:
+        _run_remote()
+
+
 def delete_media_from_storage(field_file, *, mime_type='', message_type='', fallback_name=''):
     """
     Reliably remove a stored media/file asset from local disk AND Cloudinary.
@@ -235,33 +360,16 @@ def delete_media_from_storage(field_file, *, mime_type='', message_type='', fall
 
     cloud_name, api_key, api_secret = get_cloudinary_credentials()
     if cloud_name:
-        try:
-            import cloudinary
-            import cloudinary.uploader
-
-            cloudinary.config(
-                cloud_name=cloud_name,
-                api_key=api_key,
-                api_secret=api_secret,
-                secure=True,
-            )
-            candidates = build_cloudinary_candidates(
-                raw_name,
-                file_url=file_url,
-                storage=getattr(field_file, 'storage', None),
-                mime_type=mime_type,
-                message_type=message_type,
-                fallback_name=fallback_name,
-            )
-            for rt, dt, pid in candidates:
-                try:
-                    res = cloudinary.uploader.destroy(pid, resource_type=rt, type=dt, invalidate=True)
-                    if isinstance(res, dict) and res.get('result') == 'ok':
-                        return True
-                except Exception as exc:
-                    logger.debug("Cloudinary destroy attempt failed (%s/%s/%s): %s", rt, dt, pid, exc)
-        except Exception as exc:
-            logger.warning("Cloudinary destroy setup failed for %s: %s", raw_name, exc)
+        candidates = build_cloudinary_candidates(
+            raw_name,
+            file_url=file_url,
+            storage=getattr(field_file, 'storage', None),
+            mime_type=mime_type,
+            message_type=message_type,
+            fallback_name=fallback_name,
+        )
+        if _destroy_cloudinary_asset(cloud_name, api_key, api_secret, candidates, raw_name):
+            return True
 
     # Fallback / local storage backend delete
     try:

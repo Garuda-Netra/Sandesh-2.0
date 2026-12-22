@@ -906,6 +906,7 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             'cleared_by': event.get('cleared_by'),
             'other_user': event.get('other_user'),
             'group_id': event.get('group_id'),
+            'is_self_chat': bool(event.get('is_self_chat', False)),
         }))
 
     async def new_moment(self, event):
@@ -2262,6 +2263,7 @@ class GroupChatConsumer(ChatConsumer):
             'cleared_by': event.get('cleared_by'),
             'other_user': event.get('other_user'),
             'group_id': event.get('group_id'),
+            'is_self_chat': bool(event.get('is_self_chat', False)),
         }))
 
     async def media_storage_deleted(self, event):
