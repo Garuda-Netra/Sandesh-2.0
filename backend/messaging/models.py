@@ -330,29 +330,30 @@ class MomentPrivacySetting(models.Model):
 @receiver(post_delete, sender=Moment)
 def auto_delete_moment_media_on_delete(sender, instance, **kwargs):
     """
-    Deletes the media and song files from storage when the Moment is deleted.
+    Deletes the media and song files from storage/Cloudinary when the Moment is deleted.
     """
+    from .media_cleanup import delete_media_from_storage
     if instance.media:
-        try:
-            instance.media.delete(save=False)
-        except Exception:
-            pass
+        delete_media_from_storage(
+            instance.media,
+            message_type='video' if instance.moment_type == Moment.MOMENT_TYPE_VIDEO else 'image',
+        )
     if instance.song_file:
-        try:
-            instance.song_file.delete(save=False)
-        except Exception:
-            pass
+        delete_media_from_storage(instance.song_file, mime_type='audio/mpeg')
 
 @receiver(post_delete, sender=Message)
 def auto_delete_message_media_on_delete(sender, instance, **kwargs):
     """
-    Deletes the file attached to a Message when it is deleted.
+    Deletes the file attached to a Message from storage/Cloudinary when deleted.
     """
+    from .media_cleanup import delete_media_from_storage
     if instance.file:
-        try:
-            instance.file.delete(save=False)
-        except Exception:
-            pass
+        delete_media_from_storage(
+            instance.file,
+            mime_type=getattr(instance, 'mime_type', '') or '',
+            message_type=getattr(instance, 'message_type', '') or '',
+            fallback_name=getattr(instance, 'original_filename', '') or getattr(instance, 'file_name', '') or '',
+        )
 
 
 class ChatSetting(models.Model):
@@ -703,22 +704,23 @@ class GroupE2EKey(models.Model):
 
 @receiver(post_delete, sender=GroupMessage)
 def auto_delete_group_message_file_on_delete(sender, instance, **kwargs):
-    """Deletes the file attached to a GroupMessage when it is deleted."""
+    """Deletes the file attached to a GroupMessage from storage/Cloudinary when deleted."""
+    from .media_cleanup import delete_media_from_storage
     if instance.file:
-        try:
-            instance.file.delete(save=False)
-        except Exception:
-            pass
+        delete_media_from_storage(
+            instance.file,
+            mime_type=getattr(instance, 'mime_type', '') or '',
+            message_type=getattr(instance, 'message_type', '') or '',
+            fallback_name=getattr(instance, 'original_filename', '') or getattr(instance, 'file_name', '') or '',
+        )
 
 
 @receiver(post_delete, sender=Group)
 def auto_delete_group_avatar_on_delete(sender, instance, **kwargs):
     """Deletes the avatar file when a Group is deleted."""
+    from .media_cleanup import delete_media_from_storage
     if instance.avatar:
-        try:
-            instance.avatar.delete(save=False)
-        except Exception:
-            pass
+        delete_media_from_storage(instance.avatar, message_type='image')
 
 
 # ---------------------------------------------------------------------------

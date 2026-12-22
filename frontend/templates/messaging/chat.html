@@ -1022,7 +1022,10 @@
     chatPinToggleUrl: "{% url 'messaging:toggle_chat_pin' %}",
     chatPinStatusUrl: "{% url 'messaging:get_pinned_chats_status' %}",
     e2ePublicKeySaveUrl: "{% url 'messaging:e2e_save_public_key' %}",
-    e2ePublicKeyGetUrl: "/messaging/api/e2e/public-key/"
+    e2ePublicKeyGetUrl: "/messaging/api/e2e/public-key/",
+    hasCloudinary: {{ has_cloudinary|yesno:"true,false" }},
+    momentUploadProgressUrl: "{% url 'messaging:upload_moment_progress' %}",
+    momentUploadCancelUrl: "{% url 'messaging:cancel_moment_upload' %}"
   };
 
   window.SDH_SETTINGS = window.SDH_DATA.userSettings || {};
@@ -2563,16 +2566,16 @@
 
   <!-- ── Top Floating Glass Toolbar ── -->
   <header id="mpHeader"
-    class="flex-shrink-0 z-30 flex items-center justify-between px-4 sm:px-6 py-3 bg-black/40 backdrop-blur-xl border-b border-white/10 shadow-lg">
+    class="flex-shrink-0 z-30 flex items-center justify-between gap-2 px-3 sm:px-6 py-3 bg-black/40 backdrop-blur-xl border-b border-white/10 shadow-lg">
     <!-- Left: File info -->
-    <div class="flex items-center gap-3 min-w-0 pr-3">
+    <div class="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
       <div id="mpTypeIcon"
         class="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-lg flex-shrink-0">
         🖼️
       </div>
-      <div class="min-w-0">
-        <div class="flex items-center gap-2">
-          <h3 id="mpFileName" class="text-sm font-semibold text-white truncate max-w-[180px] sm:max-w-md" title="Media">
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-2 min-w-0">
+          <h3 id="mpFileName" class="text-sm font-semibold text-white truncate" title="Media">
             Media</h3>
           <span id="mpViewOnceBadge"
             class="hidden items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-[11px] font-semibold select-none flex-shrink-0">
@@ -2606,26 +2609,27 @@
           title="Reset Zoom (0)">Fit</button>
       </div>
 
-      <!-- Open in New Tab Button -->
-      <button id="mpOpenTabBtn" type="button" onclick="SDH.MediaViewer.openInNewTab()"
-        class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white/90 text-xs font-medium border border-white/10 transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
+      <!-- Open in New Tab Link (works natively on mobile & desktop) -->
+      <a id="mpOpenTabBtn" href="#" target="_blank" rel="noopener"
+        onclick="return SDH.MediaViewer.openInNewTab(event)"
+        class="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white/90 text-xs font-medium border border-white/10 transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
         title="Open in new window / tab">
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
             d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
         </svg>
-        <span class="hidden md:inline">Open</span>
-      </button>
+        <span class="hidden min-[380px]:inline">Open</span>
+      </a>
 
-      <!-- Download Button -->
+      <!-- Single Download Button -->
       <button id="mpDownloadBtn" type="button" onclick="SDH.MediaViewer.downloadCurrent()"
-        class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-divine-gold/20 hover:bg-divine-gold/35 text-divine-gold text-xs font-semibold border border-divine-gold/30 shadow-sm transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
-        title="Download file">
+        class="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-divine-gold/20 hover:bg-divine-gold/35 text-divine-gold text-xs font-semibold border border-divine-gold/30 shadow-sm transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
+        title="Download file" aria-label="Download file">
         <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
             d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
         </svg>
-        <span>Download</span>
+        <span class="hidden min-[440px]:inline">Download</span>
       </button>
 
       <!-- Close Button -->
@@ -2650,14 +2654,18 @@
       <p class="text-xs text-white/70 font-medium mt-3">Loading media...</p>
     </div>
 
-    <!-- Error container -->
-    <div id="mpError" class="hidden z-20 flex flex-col items-center justify-center text-center p-6 max-w-sm">
-      <div class="w-14 h-14 rounded-2xl bg-red-500/15 text-red-400 flex items-center justify-center text-2xl mb-3">⚠️
+    <!-- Error container (centered on all viewports) -->
+    <div id="mpError"
+      class="hidden absolute inset-0 z-20 flex flex-col items-center justify-center text-center p-4 sm:p-6"
+      onclick="if(event.target===this) SDH.MediaViewer.close()">
+      <div class="w-full max-w-sm flex flex-col items-center justify-center text-center mx-auto">
+        <div class="w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/25 text-red-400 flex items-center justify-center text-2xl mb-3">⚠️
+        </div>
+        <p id="mpErrorMsg" class="text-sm font-semibold text-white/90 mb-1 break-words w-full">Failed to load media</p>
+        <p id="mpErrorSub" class="text-xs text-white/50 mb-4 leading-relaxed">The file might have been moved or is inaccessible.</p>
+        <button id="mpErrorRetryBtn" onclick="SDH.MediaViewer.retry()"
+          class="px-5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-semibold text-white transition-all cursor-pointer active:scale-95">Retry</button>
       </div>
-      <p id="mpErrorMsg" class="text-sm font-semibold text-white/90 mb-1">Failed to load media</p>
-      <p class="text-xs text-white/50 mb-4">The file might have been moved or is inaccessible.</p>
-      <button onclick="SDH.MediaViewer.retry()"
-        class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-all cursor-pointer">Retry</button>
     </div>
 
     <!-- Dynamic Media Holder -->
@@ -3360,22 +3368,51 @@
     <div onclick="SDH.Moments.nextMoment()" class="absolute right-0 top-0 bottom-0 w-1/3 z-10 cursor-pointer"></div>
 
     <!-- Media Container -->
-    <div id="mvMediaContainer" class="w-full h-full flex items-center justify-center p-4">
+    <div id="mvMediaContainer" class="w-full h-full flex items-center justify-center p-4 relative">
       <img id="mvImage" class="hidden max-w-full max-h-full object-contain rounded-2xl shadow-2xl" />
-      <video id="mvVideo" class="hidden max-w-full max-h-full object-contain rounded-2xl shadow-2xl"
-        playsinline></video>
+      <video id="mvVideo" class="hidden max-w-full max-h-full object-contain rounded-2xl shadow-2xl bg-black"
+        playsinline preload="auto"></video>
       <div id="mvText"
         class="hidden text-center text-3xl font-black text-white p-8 leading-tight drop-shadow-2xl font-serif"></div>
-      <!-- Fallback Error / Loading Card -->
+
+      <!-- Video Buffering Indicator -->
+      <div id="mvVideoLoadingBadge"
+        class="hidden absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-20">
+        <div class="w-10 h-10 border-4 border-white/20 border-t-purple-400 rounded-full animate-spin"></div>
+        <span class="mt-2.5 px-3 py-1 rounded-full bg-black/60 text-white/85 text-xs font-medium backdrop-blur-md">Loading video...</span>
+      </div>
+
+      <!-- Manual Play Fallback Button (if browser strictly blocks autoplay) -->
+      <button id="mvVideoPlayBtn" type="button" onclick="event.stopPropagation(); SDH.Moments.manualPlayVideo()"
+        class="hidden absolute z-30 flex flex-col items-center justify-center gap-2 px-5 py-4 rounded-2xl bg-black/75 hover:bg-black/90 border border-white/25 backdrop-blur-md text-white shadow-2xl cursor-pointer transition-all active:scale-95">
+        <span class="w-12 h-12 rounded-full bg-purple-600 flex items-center justify-center shadow-lg">
+          <svg class="w-6 h-6 translate-x-0.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </span>
+        <span class="text-xs font-semibold">Tap to play</span>
+      </button>
+
+      <!-- Sound Toggle Pill (shown when browser requires muted autoplay) -->
+      <button id="mvVideoMuteBtn" type="button" onclick="event.stopPropagation(); SDH.Moments.toggleVideoMute()"
+        class="hidden absolute top-20 right-4 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/65 hover:bg-black/85 border border-white/20 backdrop-blur-md text-white text-xs font-semibold shadow-lg cursor-pointer transition-all active:scale-95">
+        <span class="mv-mute-icon">🔇</span>
+        <span class="mv-mute-label">Tap for sound</span>
+      </button>
+      <!-- Fallback Error / Storage Deleted Card -->
       <div id="mvImageErrorCard"
-        class="hidden flex flex-col items-center justify-center p-6 text-center bg-slate-900/95 backdrop-blur-md rounded-2xl border border-white/20 max-w-xs shadow-2xl z-20">
-        <span class="text-3xl mb-2">🖼️</span>
-        <p class="text-sm font-semibold text-white">Media Unavailable</p>
-        <p class="text-xs text-slate-300 mt-1 mb-4 leading-relaxed">Could not load this story image.</p>
-        <button type="button" onclick="SDH.Moments.retryCurrentMedia()"
-          class="sdh-liquid-btn btn-ancient !text-xs !py-1.5 !px-4">
-          🔄 Retry
-        </button>
+        class="hidden flex flex-col items-center justify-center p-6 text-center bg-slate-900/95 backdrop-blur-md rounded-2xl border border-white/20 max-w-xs w-[88vw] sm:w-auto shadow-2xl z-20">
+        <span id="mvErrorCardIcon" class="text-3xl mb-2">🖼️</span>
+        <p id="mvErrorCardTitle" class="text-sm font-semibold text-white">Media Unavailable</p>
+        <p id="mvErrorCardDesc" class="text-xs text-slate-300 mt-1 mb-4 leading-relaxed break-words">Could not load this story image.</p>
+        <div class="flex items-center justify-center gap-2">
+          <button id="mvErrorRetryBtn" type="button" onclick="SDH.Moments.retryCurrentMedia()"
+            class="sdh-liquid-btn btn-ancient !text-xs !py-1.5 !px-4">
+            🔄 Retry
+          </button>
+          <button id="mvErrorNextBtn" type="button" onclick="SDH.Moments.nextMoment()"
+            class="hidden px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-semibold transition-all">
+            Next →
+          </button>
+        </div>
       </div>
     </div>
 
@@ -3403,16 +3440,27 @@
 
   <!-- Bottom Interaction Bar (For other users / viewers) -->
   <div id="mvInteractionBar"
-    class="absolute bottom-0 left-0 right-0 p-4 pb-6 flex items-center gap-3 z-10 bg-gradient-to-t from-black/80 to-transparent">
-    <input type="text" id="mvReplyInput" placeholder="Reply to Moment..."
-      onkeydown="if(event.key==='Enter') SDH.Moments.sendReply()"
-      class="flex-1 bg-white/10 border border-white/20 text-white placeholder-white/50 px-4 py-3 rounded-full text-sm backdrop-blur-md focus:outline-none focus:bg-white/20 transition-all" />
+    class="absolute bottom-0 left-0 right-0 p-4 pb-6 flex items-center gap-2.5 sm:gap-3 z-10 bg-gradient-to-t from-black/80 to-transparent">
+    <div class="flex-1 min-w-0 flex items-center bg-white/10 border border-white/20 rounded-full backdrop-blur-md focus-within:bg-white/20 focus-within:border-white/35 transition-all pr-1.5">
+      <input type="text" id="mvReplyInput" placeholder="Reply to Moment..."
+        onkeydown="if(event.key==='Enter'){ event.preventDefault(); SDH.Moments.sendReply(); }"
+        class="flex-1 min-w-0 bg-transparent text-white placeholder-white/50 pl-4 pr-2 py-2.5 sm:py-3 text-sm focus:outline-none" />
+      <button id="mvReplySendBtn" type="button"
+        onmousedown="event.preventDefault()"
+        onclick="SDH.Moments.sendReply()"
+        class="hidden shrink-0 w-8 h-8 rounded-full bg-purple-600 hover:bg-purple-500 text-white flex items-center justify-center shadow-md active:scale-95 transition-all"
+        title="Send reply" aria-label="Send reply">
+        <svg class="w-4 h-4 translate-x-[1px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 12h14M13 5l7 7-7 7" />
+        </svg>
+      </button>
+    </div>
     <button onclick="SDH.Moments.sendReaction('❤️')"
-      class="text-2xl hover:scale-125 transition-transform duration-200">❤️</button>
+      class="text-2xl hover:scale-125 transition-transform duration-200 shrink-0">❤️</button>
     <button onclick="SDH.Moments.sendReaction('🔥')"
-      class="text-2xl hover:scale-125 transition-transform duration-200">🔥</button>
+      class="text-2xl hover:scale-125 transition-transform duration-200 shrink-0">🔥</button>
     <button onclick="SDH.Moments.sendReaction('👏')"
-      class="text-2xl hover:scale-125 transition-transform duration-200">👏</button>
+      class="text-2xl hover:scale-125 transition-transform duration-200 shrink-0">👏</button>
   </div>
 
   <!-- Bottom Owner Bar (For story owner: Caption editing instead of emojis/reply) -->
@@ -3463,7 +3511,7 @@
           </svg>
           <span>Viewed by</span>
         </h3>
-        <button onclick="SDH.Moments.hideViews()" class="text-divine-muted hover:text-white transition-colors p-1">
+        <button onclick="SDH.Moments.hideViews()" class="text-divine-muted hover:text-divine-text transition-colors p-1">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
           </svg>
@@ -4092,8 +4140,12 @@
     width: 0%;
   }
 
-  .moment-bar.active .moment-bar-fill {
+  .moment-bar.active.ready .moment-bar-fill {
     animation: momentProgress linear forwards;
+  }
+
+  .moment-bar.active.paused .moment-bar-fill {
+    animation-play-state: paused !important;
   }
 
   .moment-bar.completed .moment-bar-fill {
@@ -4357,19 +4409,22 @@
     color: #64748b !important;
   }
 
-  /* ─── Floating Moment Upload Popup (Responsive + Dark/Light Theme) ─── */
+  /* ─── Floating Moment Upload Popup (Top-Right Responsive + Dark/Light Theme) ─── */
   #momentUploadFloatingPopup {
+    top: calc(4rem + env(safe-area-inset-top, 0px));
     left: 0.75rem;
     right: 0.75rem;
-    bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    bottom: auto;
     max-width: calc(100vw - 1.5rem);
-    transition: bottom 0.22s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.22s ease;
+    transition: top 0.22s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.22s ease;
   }
 
   @media (min-width: 640px) {
     #momentUploadFloatingPopup {
+      top: calc(4.25rem + env(safe-area-inset-top, 0px));
       left: auto;
       right: 1.5rem;
+      bottom: auto;
       width: 22rem;
       max-width: calc(100vw - 3rem);
     }
@@ -4382,7 +4437,7 @@
   @keyframes muFloatSlideIn {
     0% {
       opacity: 0;
-      transform: translateY(18px) scale(0.95);
+      transform: translateY(-14px) scale(0.96);
     }
     100% {
       opacity: 1;
@@ -4557,10 +4612,10 @@
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="{% static 'js/locationShare.js' %}?v=2.6"></script>
-<script src="{% static 'js/chat.js' %}?v=8.8"></script>
-<script src="{% static 'js/moments.js' %}?v=2.8"></script>
-<script src="{% static 'js/fileUpload.js' %}?v=2.2"></script>
-<script src="{% static 'js/mediaViewer.js' %}?v=1.4"></script>
+<script src="{% static 'js/chat.js' %}?v=9.0"></script>
+<script src="{% static 'js/moments.js' %}?v=3.2"></script>
+<script src="{% static 'js/fileUpload.js' %}?v=2.3"></script>
+<script src="{% static 'js/mediaViewer.js' %}?v=1.6"></script>
 <script src="{% static 'js/websocket.js' %}?v=2.0"></script>
 <script src="{% static 'js/e2eCrypto.js' %}?v=1.0"></script>
 <script src="{% static 'js/chatLock.js' %}?v=1.0"></script>

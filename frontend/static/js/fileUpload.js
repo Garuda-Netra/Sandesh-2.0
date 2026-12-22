@@ -210,7 +210,19 @@ SDH.FileUpload = (() => {
         }
       } else {
         const response = await fetch(_downloadUrl(messageId), { credentials: 'same-origin' });
-        if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}).`);
+        if (!response.ok) {
+          let errData = null;
+          try {
+            if ((response.headers.get('Content-Type') || '').includes('application/json')) {
+              errData = await response.json();
+            }
+          } catch (_) {}
+          if (errData && errData.storage_deleted) {
+            window.SDH?.Chat?.handleMediaStorageDeleted?.(errData);
+            throw new Error(errData.error || 'Deleted due to storage shortage.');
+          }
+          throw new Error((errData && errData.error) || `Download failed (HTTP ${response.status}).`);
+        }
         const headerName = response.headers.get('X-SDH-File-Name');
         if (headerName && (!resolvedName || resolvedName === 'media' || resolvedName === 'sdh_file')) {
           try {
@@ -270,7 +282,20 @@ SDH.FileUpload = (() => {
       }
 
       const response = await fetch(_downloadUrl(messageId), { credentials: 'same-origin' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        let errData = null;
+        try {
+          if ((response.headers.get('Content-Type') || '').includes('application/json')) {
+            errData = await response.json();
+          }
+        } catch (_) {}
+        if (errData && errData.storage_deleted) {
+          imgEl.dataset.sdhLoaded = 'deleted';
+          window.SDH?.Chat?.handleMediaStorageDeleted?.(errData);
+          return;
+        }
+        throw new Error(`HTTP ${response.status}`);
+      }
 
       const rawBlob = await response.blob();
       const finalBlob = new Blob([await rawBlob.arrayBuffer()], { type: mimeType || 'image/jpeg' });

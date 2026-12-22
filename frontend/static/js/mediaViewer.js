@@ -69,6 +69,40 @@ SDH.MediaViewer = (() => {
     return `${base}${fileId}/`;
   }
 
+  function _resolveOpenUrl(media = activeMedia) {
+    if (!media) return '';
+    if (media.fileId && !media.isViewOnce) {
+      return _downloadUrl(media.fileId);
+    }
+    return media.blobUrl || (media.fileId ? _downloadUrl(media.fileId) : '');
+  }
+
+  function _syncOpenTabHref() {
+    if (!openTabBtnEl) return;
+    const url = _resolveOpenUrl();
+    openTabBtnEl.setAttribute('href', url || '#');
+  }
+
+  function _shouldUseMobilePdfCard() {
+    const ua = navigator.userAgent || '';
+    const isMobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+    const isTouchViewport = (navigator.maxTouchPoints > 1 && window.innerWidth < 1024);
+    const noPdfPlugin = (navigator.pdfViewerEnabled === false);
+    return isMobileUa || isTouchViewport || noPdfPlugin;
+  }
+
+  function _pdfBadgeSvg(sizeClass = 'w-5 h-5') {
+    return `
+      <svg class="${sizeClass}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z"
+              fill="rgba(244, 63, 94, 0.22)" stroke="#fb7185" stroke-width="1.75" stroke-linejoin="round" />
+        <path d="M14 2v6h6" stroke="#fb7185" stroke-width="1.75" stroke-linejoin="round" />
+        <rect x="4.5" y="13" width="15" height="6.5" rx="1.6" fill="#e11d48" />
+        <text x="12" y="17.8" text-anchor="middle" fill="#ffffff" font-size="4.8"
+              font-weight="800" font-family="system-ui, -apple-system, sans-serif">PDF</text>
+      </svg>`;
+  }
+
   function _escape(str) {
     return String(str || '')
       .replace(/&/g, '&amp;')
@@ -133,7 +167,14 @@ SDH.MediaViewer = (() => {
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.error || `Failed to load file (HTTP ${response.status})`);
+      if (errData && errData.storage_deleted) {
+        window.SDH?.Chat?.handleMediaStorageDeleted?.(errData);
+      }
+      const err = new Error(errData.error || `Failed to load file (HTTP ${response.status})`);
+      if (errData && errData.storage_deleted) {
+        err.isStorageDeleted = true;
+      }
+      throw err;
     }
 
     let resolvedName = fileName;
@@ -316,6 +357,7 @@ SDH.MediaViewer = (() => {
         voBadge.classList.remove('flex');
       }
     }
+    _syncOpenTabHref();
 
     // Reset UI states
     currentZoom = 1.0;
@@ -326,6 +368,10 @@ SDH.MediaViewer = (() => {
     if (spinnerEl) spinnerEl.classList.add('hidden');
     if (errorEl)   errorEl.classList.add('hidden');
     if (containerEl) containerEl.innerHTML = '';
+    const errSubEl = document.getElementById('mpErrorSub');
+    const errRetryBtnEl = document.getElementById('mpErrorRetryBtn');
+    if (errSubEl) errSubEl.textContent = 'The file might have been moved or is inaccessible.';
+    if (errRetryBtnEl) errRetryBtnEl.classList.remove('hidden');
 
     // Update Header
     if (titleEl) {
@@ -345,8 +391,8 @@ SDH.MediaViewer = (() => {
           typeIconEl.className = 'w-9 h-9 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-lg flex-shrink-0';
           break;
         case 'pdf':
-          typeIconEl.innerHTML = '📕';
-          typeIconEl.className = 'w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-lg flex-shrink-0';
+          typeIconEl.innerHTML = _pdfBadgeSvg('w-5 h-5');
+          typeIconEl.className = 'w-9 h-9 rounded-xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center flex-shrink-0 shadow-sm shadow-rose-500/10';
           break;
         case 'audio':
           typeIconEl.innerHTML = '🎵';
@@ -392,6 +438,7 @@ SDH.MediaViewer = (() => {
         if (spinnerEl) spinnerEl.classList.remove('hidden');
         url = await _fetchBlob(fileId, mimeType, fileName);
         activeMedia.blobUrl = url;
+        _syncOpenTabHref();
         if (spinnerEl) spinnerEl.classList.add('hidden');
       }
 
@@ -404,10 +451,38 @@ SDH.MediaViewer = (() => {
     } catch (err) {
       console.error('[MediaViewer] Failed to load media:', err);
       if (spinnerEl) spinnerEl.classList.add('hidden');
-      if (errorEl) {
+      if (err && err.isStorageDeleted) {
+        _showStorageDeletedError(err.message);
+      } else if (errorEl) {
         errorEl.classList.remove('hidden');
         if (errorMsgEl) errorMsgEl.textContent = err.message || 'Unable to open media preview.';
       }
+    }
+  }
+
+  function _showStorageDeletedError(notice) {
+    _ensureElements();
+    if (spinnerEl) spinnerEl.classList.add('hidden');
+    if (containerEl) containerEl.innerHTML = '';
+    if (downloadBtnEl) downloadBtnEl.style.display = 'none';
+    if (openTabBtnEl) openTabBtnEl.style.display = 'none';
+    if (zoomControlsEl) zoomControlsEl.classList.add('hidden');
+
+    const msg = notice || 'This file has been deleted by developer/admin due to storage shortage.';
+    const errSubEl = document.getElementById('mpErrorSub');
+    const errRetryBtnEl = document.getElementById('mpErrorRetryBtn');
+    if (errSubEl) errSubEl.textContent = 'Media is no longer stored on cloud storage.';
+    if (errRetryBtnEl) errRetryBtnEl.classList.add('hidden');
+    if (errorEl) {
+      errorEl.classList.remove('hidden');
+      if (errorMsgEl) errorMsgEl.textContent = msg;
+    }
+  }
+
+  function markStorageDeletedIfOpen(messageId, notice) {
+    if (!activeMedia || !modalEl || modalEl.classList.contains('hidden')) return;
+    if (String(activeMedia.fileId) === String(messageId) || String(activeMedia.messageId) === String(messageId)) {
+      _showStorageDeletedError(notice);
     }
   }
 
@@ -450,6 +525,29 @@ SDH.MediaViewer = (() => {
     }
 
     if (category === 'pdf') {
+      const openUrl = _resolveOpenUrl() || blobUrl;
+      const safeOpenUrl = _escape(openUrl);
+
+      if (_shouldUseMobilePdfCard()) {
+        containerEl.innerHTML = `
+          <div class="flex flex-col items-center justify-center p-7 sm:p-10 bg-black/65 border border-white/15 rounded-3xl backdrop-blur-2xl shadow-2xl max-w-sm w-full mx-auto text-center animate-scale-in">
+            <div class="w-20 h-20 rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center mb-5 shadow-lg shadow-rose-500/15">
+              ${_pdfBadgeSvg('w-12 h-12')}
+            </div>
+            <h4 class="text-base font-bold text-white mb-1.5 break-words w-full px-1 leading-snug" title="${_escape(fileName)}">${_escape(fileName)}</h4>
+            <p class="text-xs text-white/60 mb-6 leading-relaxed">Tap Open PDF to view the full document on your device.</p>
+            <a href="${safeOpenUrl}" target="_blank" rel="noopener"
+               class="sdh-liquid-btn btn-primary w-full justify-center px-6 py-3 flex items-center gap-2 text-sm font-semibold">
+              <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                      d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+              </svg>
+              <span>Open PDF</span>
+            </a>
+          </div>`;
+        return;
+      }
+
       containerEl.innerHTML = `
         <div class="w-[95vw] max-w-5xl h-[82vh] rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-white flex flex-col relative">
           <iframe id="mpPdfFrame"
@@ -460,14 +558,10 @@ SDH.MediaViewer = (() => {
           <div class="p-2.5 bg-[#0f0f13] border-t border-white/10 text-center text-xs text-white/70 flex items-center justify-between gap-2 px-3 sm:px-4 flex-shrink-0 min-w-0">
             <span class="flex-1 min-w-0 truncate text-left font-mono text-white/80 text-xs" title="${_escape(fileName)}">${_escape(fileName)}</span>
             <div class="flex items-center gap-2 flex-shrink-0">
-              <a href="${blobUrl}" target="_blank" rel="noopener noreferrer"
+              <a href="${safeOpenUrl}" target="_blank" rel="noopener"
                  class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-all">
                 Open in new tab ↗
               </a>
-              <button type="button" onclick="SDH.MediaViewer.downloadCurrent()"
-                      class="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-xs font-semibold transition-all">
-                Download PDF
-              </button>
             </div>
           </div>
         </div>`;
@@ -578,7 +672,10 @@ SDH.MediaViewer = (() => {
         voBadge.classList.remove('flex');
       }
       if (downloadBtnEl) downloadBtnEl.style.display = '';
-      if (openTabBtnEl) openTabBtnEl.style.display = '';
+      if (openTabBtnEl) {
+        openTabBtnEl.style.display = '';
+        openTabBtnEl.setAttribute('href', '#');
+      }
       isClosing = false;
     }, 200);
   }
@@ -606,14 +703,22 @@ SDH.MediaViewer = (() => {
     }
   }
 
-  function openInNewTab() {
-    if (!activeMedia) return;
-    const { blobUrl, fileId, isViewOnce } = activeMedia;
-    // Prefer authenticated download URL (carries Content-Disposition filename) over anonymous blob: UUID
-    const targetUrl = (fileId && !isViewOnce) ? _downloadUrl(fileId) : (blobUrl || _downloadUrl(fileId));
-    if (targetUrl) {
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  function openInNewTab(event) {
+    if (!activeMedia) {
+      if (event) event.preventDefault();
+      return false;
     }
+    const targetUrl = _resolveOpenUrl();
+    if (!targetUrl) {
+      if (event) event.preventDefault();
+      return false;
+    }
+    if (event && event.currentTarget && event.currentTarget.tagName === 'A') {
+      event.currentTarget.setAttribute('href', targetUrl);
+      return true;
+    }
+    window.open(targetUrl, '_blank', 'noopener');
+    return true;
   }
 
   function retry() {
@@ -676,6 +781,7 @@ SDH.MediaViewer = (() => {
     openInNewTab,
     retry,
     evictBlob,
+    markStorageDeletedIfOpen,
     cacheBlob,
     getCachedBlob,
   };

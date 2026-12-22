@@ -274,8 +274,20 @@ if _CLOUDINARY_CLOUD_NAME and _CLOUDINARY_API_KEY and _CLOUDINARY_API_SECRET:
         'CLOUD_NAME': _CLOUDINARY_CLOUD_NAME,
         'API_KEY': _CLOUDINARY_API_KEY,
         'API_SECRET': _CLOUDINARY_API_SECRET,
+        'SECURE': True,
         'SECURE_URLS': True,
     }
+
+    try:
+        import cloudinary
+        cloudinary.config(
+            cloud_name=_CLOUDINARY_CLOUD_NAME,
+            api_key=_CLOUDINARY_API_KEY,
+            api_secret=_CLOUDINARY_API_SECRET,
+            secure=True,
+        )
+    except Exception:
+        pass
 
     STORAGES = {
         'default': {

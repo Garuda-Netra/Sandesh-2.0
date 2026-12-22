@@ -49,11 +49,17 @@ urlpatterns = [
     # Moments (Temporary Updates)
     path('api/moments/', views.get_moments, name='get_moments'),
     path('api/moments/upload/', views.upload_moment, name='upload_moment'),
+    path('api/moments/upload-progress/', views.upload_moment_progress, name='upload_moment_progress'),
+    path('api/moments/upload-cancel/', views.cancel_moment_upload, name='cancel_moment_upload'),
     path('api/moments/privacy/', views.moment_privacy_settings, name='moment_privacy_settings'),
     path('api/moments/<int:moment_id>/', views.delete_moment, name='delete_moment'),
     path('api/moments/<int:moment_id>/caption/', views.edit_moment_caption, name='edit_moment_caption'),
     path('api/moments/<int:moment_id>/view/', views.view_moment, name='view_moment'),
     path('api/moments/<int:moment_id>/react/', views.react_moment, name='react_moment'),
+    path('api/moments/<int:moment_id>/verify-media/', views.verify_moment_media, name='verify_moment_media'),
+
+    # Cloudinary Notification Webhook
+    path('api/webhooks/cloudinary/', views.cloudinary_webhook, name='cloudinary_webhook'),
     
     # Spotify Integration
     path('api/spotify/search/', views.spotify_search, name='spotify_search'),

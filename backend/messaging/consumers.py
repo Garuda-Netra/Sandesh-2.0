@@ -660,6 +660,28 @@ class ChatConsumer(AsyncWebsocketConsumer):
             'removed_by': event.get('removed_by'),
         }))
 
+    async def media_storage_deleted(self, event):
+        """Relay real-time notice when a message media asset was deleted from cloud storage."""
+        await self.send(text_data=json.dumps({
+            'type': 'media_storage_deleted',
+            'message_id': event['message_id'],
+            'is_group': event.get('is_group', False),
+            'group_id': event.get('group_id'),
+            'media_kind': event.get('media_kind', 'file'),
+            'message': event.get('message', ''),
+            'original_filename': event.get('original_filename', ''),
+        }))
+
+    async def moment_storage_deleted(self, event):
+        """Relay real-time notice when a Moment media asset was deleted from cloud storage."""
+        await self.send(text_data=json.dumps({
+            'type': 'moment_storage_deleted',
+            'moment_id': event['moment_id'],
+            'user_id': event['user_id'],
+            'media_kind': event.get('media_kind', 'video'),
+            'notice': event.get('notice', ''),
+        }))
+
     async def message_edited(self, event):
         """Relay message edit events to connected clients in real time."""
         await self.send(text_data=json.dumps({
@@ -835,11 +857,17 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
             result = {'id': msg.id, 'timestamp': msg.timestamp.isoformat()}
             if replied_moment:
+                from .media_cleanup import MOMENT_STORAGE_DELETED_MARKER, resolve_moment_media_url
+                m_storage_deleted = (
+                    replied_moment.moment_type != 'text'
+                    and replied_moment.text_content == MOMENT_STORAGE_DELETED_MARKER
+                )
                 result['replied_moment'] = {
                     'id': replied_moment.id,
-                    'media_url': replied_moment.media.url if replied_moment.media else '',
+                    'media_url': '' if m_storage_deleted else (resolve_moment_media_url(replied_moment) or ''),
                     'moment_type': replied_moment.moment_type,
-                    'text_content': replied_moment.text_content
+                    'text_content': '' if m_storage_deleted else replied_moment.text_content,
+                    'storage_deleted': m_storage_deleted,
                 }
             return result
         except Exception as exc:
@@ -1995,6 +2023,78 @@ class GroupChatConsumer(ChatConsumer):
             'username': event.get('username'),
             'role': event.get('role'),
         }))
+
+    async def message_removed(self, event):
+        """Relay deletion events while user is connected to a group chat socket."""
+        await self.send(text_data=json.dumps({
+            'type': 'message_removed',
+            'message_id': event['message_id'],
+            'removal_scope': event.get('removal_scope'),
+            'removed_by': event.get('removed_by'),
+            'group_id': event.get('group_id'),
+        }))
+
+    async def message_edited(self, event):
+        """Relay message edit events while user is connected to a group chat socket."""
+        await self.send(text_data=json.dumps({
+            'type': 'message_edited',
+            'message_id': event['message_id'],
+            'new_message': event['new_message'],
+            'is_edited': True,
+            'edited_at': event.get('edited_at'),
+            'sender': event.get('sender'),
+            'receiver': event.get('receiver'),
+            'is_read': event.get('is_read', False),
+            'tick_status': event.get('tick_status', 'delivered'),
+            'is_group': event.get('is_group', True),
+            'group_id': event.get('group_id'),
+            'is_encrypted': event.get('is_encrypted', False),
+            'encryption_iv': event.get('encryption_iv', ''),
+        }))
+
+    async def chat_cleared(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'chat_cleared',
+            'cleared_by': event.get('cleared_by'),
+            'other_user': event.get('other_user'),
+            'group_id': event.get('group_id'),
+        }))
+
+    async def media_storage_deleted(self, event):
+        """Relay cloud storage deletion notice while user is connected to group chat."""
+        await self.send(text_data=json.dumps({
+            'type': 'media_storage_deleted',
+            'message_id': event['message_id'],
+            'is_group': event.get('is_group', True),
+            'group_id': event.get('group_id'),
+            'media_kind': event.get('media_kind', 'file'),
+            'message': event.get('message', ''),
+            'original_filename': event.get('original_filename', ''),
+        }))
+
+    async def new_moment(self, event):
+        await self.send(text_data=json.dumps({'type': 'new_moment', 'moment': event['moment']}))
+
+    async def delete_moment(self, event):
+        await self.send(text_data=json.dumps({'type': 'delete_moment', 'moment_id': event['moment_id'], 'user_id': event['user_id']}))
+
+    async def moment_storage_deleted(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'moment_storage_deleted',
+            'moment_id': event['moment_id'],
+            'user_id': event['user_id'],
+            'media_kind': event.get('media_kind', 'video'),
+            'notice': event.get('notice', ''),
+        }))
+
+    async def moment_viewed(self, event):
+        await self.send(text_data=json.dumps({'type': 'moment_viewed', 'moment_id': event['moment_id'], 'viewer': event['viewer']}))
+
+    async def moment_reacted(self, event):
+        await self.send(text_data=json.dumps({'type': 'moment_reacted', 'moment_id': event['moment_id'], 'reaction': event['reaction']}))
+
+    async def update_moment_caption(self, event):
+        await self.send(text_data=json.dumps({'type': 'update_moment_caption', 'moment_id': event['moment_id'], 'user_id': event['user_id'], 'caption': event['caption']}))
 
     # ---- Utilities ----
 

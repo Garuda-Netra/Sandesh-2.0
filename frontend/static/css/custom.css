@@ -394,6 +394,31 @@ body {
   color: var(--c-text) !important;
 }
 
+.text-divine-text\/90 {
+  color: var(--c-text) !important;
+  color: color-mix(in srgb, var(--c-text) 90%, transparent) !important;
+}
+
+.text-divine-text\/80 {
+  color: var(--c-text) !important;
+  color: color-mix(in srgb, var(--c-text) 80%, transparent) !important;
+}
+
+.text-divine-text\/70 {
+  color: var(--c-text) !important;
+  color: color-mix(in srgb, var(--c-text) 70%, transparent) !important;
+}
+
+.text-divine-text\/60 {
+  color: var(--c-text) !important;
+  color: color-mix(in srgb, var(--c-text) 60%, transparent) !important;
+}
+
+.text-divine-text\/50 {
+  color: var(--c-text) !important;
+  color: color-mix(in srgb, var(--c-text) 50%, transparent) !important;
+}
+
 .text-divine-muted {
   color: var(--c-muted) !important;
 }
@@ -2101,6 +2126,58 @@ body {
   color: #111827;
   border: 1px solid rgba(0, 0, 0, 0.08);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+/* ─── Story / Moment Reply Quote inside Message Bubbles (Dark & Light Themes) ─── */
+.sdh-moment-reply-quote {
+  background: rgba(0, 0, 0, 0.24);
+  border-left-color: #c084fc;
+}
+
+.sdh-moment-reply-label {
+  color: #d8b4fe;
+}
+
+.sdh-moment-reply-text {
+  color: rgba(248, 250, 252, 0.92);
+}
+
+.sdh-moment-reply-thumb-fallback {
+  background: rgba(0, 0, 0, 0.28);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.8);
+}
+
+[data-theme="light"] .msg-bubble-receiver .sdh-moment-reply-quote {
+  background: rgba(15, 23, 42, 0.06);
+  border-left-color: #9333ea;
+}
+
+[data-theme="light"] .msg-bubble-receiver .sdh-moment-reply-label {
+  color: #7e22ce;
+}
+
+[data-theme="light"] .msg-bubble-receiver .sdh-moment-reply-text {
+  color: #334155;
+}
+
+[data-theme="light"] .msg-bubble-receiver .sdh-moment-reply-thumb-fallback {
+  background: rgba(15, 23, 42, 0.09);
+  border-color: rgba(15, 23, 42, 0.15);
+  color: #475569;
+}
+
+[data-theme="light"] .msg-bubble-sender .sdh-moment-reply-quote {
+  background: rgba(0, 0, 0, 0.16);
+  border-left-color: rgba(255, 255, 255, 0.92);
+}
+
+[data-theme="light"] .msg-bubble-sender .sdh-moment-reply-label {
+  color: #ffffff;
+}
+
+[data-theme="light"] .msg-bubble-sender .sdh-moment-reply-text {
+  color: rgba(255, 255, 255, 0.96);
 }
 
 /* ─── Frameless Clean Bubbles Reset (Media, Files, PDFs, Location, Calls) ─── */

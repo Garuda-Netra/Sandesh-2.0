@@ -15,15 +15,27 @@ SDH.Moments = (function() {
     const MOMENT_DURATION = 30000; // 30 seconds standard duration per story/moment
     let countdownTimer = null;
     let isEditingCaption = false;
+    let momentTotalMs = MOMENT_DURATION;
+    let momentElapsedMs = 0;
+    let momentRunStartedAt = 0;
+    let isMomentPaused = false;
+    let activePauseReasons = new Set();
+    let isSendingReply = false;
+    let replyListenersBound = false;
 
     // Floating background upload state
     const MU_RING_CIRCUMFERENCE = 2 * Math.PI * 23;
     const MAX_MOMENT_MEDIA_BYTES = 15 * 1024 * 1024;
     const MAX_MOMENT_AUDIO_BYTES = 5 * 1024 * 1024;
+    const CLOUD_POLL_INTERVAL_MS = 250;
     let activeUploadXhr = null;
     let activeUploadPayload = null;
+    let activeUploadId = null;
+    let progressPollTimer = null;
+    let progressPollInFlight = false;
+    let maxDisplayedPct = 0;
+    let isUserCancelling = false;
     let floatAutoCloseTimer = null;
-    let floatObserversBound = false;
 
     // Keep track of viewed moments in localStorage
     let viewedMomentsKey = 'sdh_viewed_moments';
@@ -86,7 +98,41 @@ SDH.Moments = (function() {
         });
     }
 
+    function _initReplyListeners() {
+        if (replyListenersBound) return;
+        const mvReply = document.getElementById('mvReplyInput');
+        if (!mvReply) return;
+        replyListenersBound = true;
+
+        const syncSendBtn = () => {
+            const sendBtn = document.getElementById('mvReplySendBtn');
+            if (sendBtn) sendBtn.classList.toggle('hidden', !mvReply.value.trim());
+        };
+
+        mvReply.addEventListener('focus', () => {
+            pauseMoment('reply');
+        });
+
+        mvReply.addEventListener('input', () => {
+            pauseMoment('reply');
+            syncSendBtn();
+        });
+
+        mvReply.addEventListener('blur', () => {
+            setTimeout(() => {
+                if (isSendingReply || !currentUserId) return;
+                if (document.activeElement === mvReply) return;
+                const mentionMenu = document.getElementById('sdhMentionAutocomplete') || document.querySelector('.sdh-mention-menu:not(.hidden)');
+                if (mentionMenu && mentionMenu.contains(document.activeElement)) return;
+                if (!mvReply.value.trim()) {
+                    resumeMoment('reply');
+                }
+            }, 160);
+        });
+    }
+
     function _initMentionInputs() {
+        _initReplyListeners();
         if (!window.SDH?.Mentions) return;
         const muCaption = document.getElementById('muCaption');
         if (muCaption) window.SDH.Mentions.attach(muCaption, { getContext: () => ({ isMoments: true }) });
@@ -128,7 +174,7 @@ SDH.Moments = (function() {
                 const serverData = json.data;
                 serverData.forEach(serverGroup => {
                     serverGroup.moments.forEach(sm => {
-                        if (!sm.media_url) {
+                        if (!sm.media_url && !sm.storage_deleted) {
                             // Check if the client already holds a valid URL
                             const clientGroup = momentsData.find(
                                 g => g.user_id === serverGroup.user_id
@@ -625,46 +671,19 @@ SDH.Moments = (function() {
         }
     }
 
-    function _positionFloatingUploadPopup() {
-        const popup = document.getElementById('momentUploadFloatingPopup');
-        if (!popup || popup.classList.contains('hidden')) return;
-
-        const inputBar = document.getElementById('inputBar');
-        const isMobile = window.innerWidth < 640;
-        let bottomPx = isMobile ? 16 : 24;
-
-        if (inputBar && !inputBar.classList.contains('hidden')) {
-            const rect = inputBar.getBoundingClientRect();
-            if (rect.height > 0 && rect.top < window.innerHeight) {
-                bottomPx = Math.max(bottomPx, Math.round(window.innerHeight - rect.top + 12));
-            }
+    function _generateUploadId() {
+        if (window.crypto?.randomUUID) {
+            return 'mu_' + window.crypto.randomUUID().replace(/-/g, '').slice(0, 24);
         }
-
-        const popupHeight = popup.offsetHeight || 76;
-        const maxBottom = Math.max(16, window.innerHeight - popupHeight - 68);
-        popup.style.bottom = `${Math.min(bottomPx, maxBottom)}px`;
+        return 'mu_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 12);
     }
 
-    function _bindFloatingPositionObservers() {
-        if (floatObserversBound) return;
-        floatObserversBound = true;
-
-        window.addEventListener('resize', _positionFloatingUploadPopup, { passive: true });
-        if (window.visualViewport) {
-            window.visualViewport.addEventListener('resize', _positionFloatingUploadPopup, { passive: true });
+    function _stopProgressPolling() {
+        if (progressPollTimer) {
+            clearInterval(progressPollTimer);
+            progressPollTimer = null;
         }
-
-        const inputBar = document.getElementById('inputBar');
-        if (inputBar) {
-            if (typeof ResizeObserver !== 'undefined') {
-                const ro = new ResizeObserver(() => _positionFloatingUploadPopup());
-                ro.observe(inputBar);
-            }
-            if (typeof MutationObserver !== 'undefined') {
-                const mo = new MutationObserver(() => _positionFloatingUploadPopup());
-                mo.observe(inputBar, { attributes: true, attributeFilter: ['class', 'style'] });
-            }
-        }
+        progressPollInFlight = false;
     }
 
     function _setFloatingRingProgress(percent, mode = 'uploading') {
@@ -789,12 +808,10 @@ SDH.Moments = (function() {
         popup.classList.remove('hidden', 'mu-float-enter');
         void popup.offsetWidth;
         popup.classList.add('mu-float-enter');
-
-        _bindFloatingPositionObservers();
-        _positionFloatingUploadPopup();
     }
 
     function _showFloatingUploadError(errText) {
+        _stopProgressPolling();
         const titleEl = document.getElementById('muFloatTitle');
         const subEl = document.getElementById('muFloatSubtitle');
         const sizeMetaEl = document.getElementById('muFloatSizeMeta');
@@ -814,11 +831,11 @@ SDH.Moments = (function() {
         cancelBtn?.classList.add('hidden');
         closeBtn?.classList.remove('hidden');
         errorActions?.classList.remove('hidden');
-        _positionFloatingUploadPopup();
     }
 
     function dismissFloatingUpload() {
         if (activeUploadXhr) return;
+        _stopProgressPolling();
         if (floatAutoCloseTimer) {
             clearTimeout(floatAutoCloseTimer);
             floatAutoCloseTimer = null;
@@ -827,10 +844,29 @@ SDH.Moments = (function() {
         if (popup) popup.classList.add('hidden');
         _revokeUploadPreviewUrl(activeUploadPayload);
         activeUploadPayload = null;
+        activeUploadId = null;
+        maxDisplayedPct = 0;
     }
 
     function cancelActiveUpload() {
         if (activeUploadXhr) {
+            isUserCancelling = true;
+            _stopProgressPolling();
+            const cancelId = activeUploadId || activeUploadPayload?.uploadId;
+            if (cancelId) {
+                const cancelUrl = window.SDH_DATA?.momentUploadCancelUrl || '/messaging/api/moments/upload-cancel/';
+                fetch(cancelUrl, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'X-CSRFToken': window.SDH_DATA?.csrfToken || '',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ upload_id: cancelId }),
+                    keepalive: true
+                }).catch(() => {});
+            }
             activeUploadXhr.abort();
         } else {
             dismissFloatingUpload();
@@ -839,6 +875,9 @@ SDH.Moments = (function() {
 
     function retryLastUpload() {
         if (activeUploadXhr || !activeUploadPayload) return;
+        const freshId = _generateUploadId();
+        activeUploadPayload.uploadId = freshId;
+        activeUploadPayload.formData.set('upload_id', freshId);
         _showFloatingUploadPopup(activeUploadPayload);
         _startMomentUpload(activeUploadPayload);
     }
@@ -849,9 +888,77 @@ SDH.Moments = (function() {
         document.getElementById('momentUploadModal')?.classList.remove('hidden');
     }
 
+    async function _pollCloudProgress(uploadId, xhr) {
+        if (!uploadId || progressPollInFlight || xhr !== activeUploadXhr || isUserCancelling) return;
+        progressPollInFlight = true;
+        try {
+            const baseUrl = window.SDH_DATA?.momentUploadProgressUrl || '/messaging/api/moments/upload-progress/';
+            const res = await fetch(`${baseUrl}?upload_id=${encodeURIComponent(uploadId)}`, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                cache: 'no-store'
+            });
+            if (!res.ok || xhr !== activeUploadXhr || isUserCancelling) return;
+            const data = await res.json();
+            if (!data || data.status !== 'ok' || xhr !== activeUploadXhr || isUserCancelling) return;
+
+            const titleEl = document.getElementById('muFloatTitle');
+            const subEl = document.getElementById('muFloatSubtitle');
+            const sizeMetaEl = document.getElementById('muFloatSizeMeta');
+            const cancelBtn = document.getElementById('muFloatCancelBtn');
+
+            if (data.stage === 'cloud') {
+                const ratio = data.total > 0
+                    ? Math.min(1, Math.max(0, data.sent / data.total))
+                    : Math.min(1, Math.max(0, (data.percent || 0) / 100));
+                const mappedPct = Math.min(98, 45 + Math.round(ratio * 53));
+                maxDisplayedPct = Math.max(maxDisplayedPct, mappedPct);
+                _setFloatingRingProgress(maxDisplayedPct, 'uploading');
+                if (titleEl) titleEl.textContent = 'Uploading to cloud...';
+                if (sizeMetaEl && data.total > 0) {
+                    sizeMetaEl.textContent = `• ${_formatUploadBytes(data.sent)} / ${_formatUploadBytes(data.total)}`;
+                    sizeMetaEl.classList.remove('hidden');
+                }
+            } else if (data.stage === 'saving') {
+                _stopProgressPolling();
+                maxDisplayedPct = Math.max(maxDisplayedPct, 99);
+                _setFloatingRingProgress(maxDisplayedPct, 'finalizing');
+                if (titleEl) titleEl.textContent = 'Finalizing moment...';
+                if (subEl) subEl.textContent = 'Saving to Moments...';
+                sizeMetaEl?.classList.add('hidden');
+                cancelBtn?.classList.add('hidden');
+            }
+        } catch (_) {
+            // Keep silent on transient poll hiccups; next tick or xhr completion handles state
+        } finally {
+            progressPollInFlight = false;
+        }
+    }
+
+    function _startProgressPolling(uploadId, xhr) {
+        _stopProgressPolling();
+        if (!uploadId) return;
+        _pollCloudProgress(uploadId, xhr);
+        progressPollTimer = setInterval(() => {
+            if (xhr !== activeUploadXhr || isUserCancelling) {
+                _stopProgressPolling();
+                return;
+            }
+            _pollCloudProgress(uploadId, xhr);
+        }, CLOUD_POLL_INTERVAL_MS);
+    }
+
     function _startMomentUpload(payload) {
         const xhr = new XMLHttpRequest();
         activeUploadXhr = xhr;
+        activeUploadId = payload.uploadId;
+        maxDisplayedPct = 0;
+        isUserCancelling = false;
+        _stopProgressPolling();
+
+        const hasCloud = !!(window.SDH_DATA?.hasCloudinary && payload.hasUploadFiles);
+        const stage1MaxPct = hasCloud ? 45 : 95;
 
         const titleEl = document.getElementById('muFloatTitle');
         const subEl = document.getElementById('muFloatSubtitle');
@@ -862,12 +969,16 @@ SDH.Moments = (function() {
         xhr.open('POST', '/messaging/api/moments/upload/', true);
         xhr.setRequestHeader('X-CSRFToken', window.SDH_DATA.csrfToken);
         xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        if (payload.uploadId) {
+            xhr.setRequestHeader('X-Upload-Id', payload.uploadId);
+        }
 
         xhr.upload.onprogress = function (e) {
-            if (!e.lengthComputable || e.total <= 0) return;
-            const rawPct = Math.round((e.loaded / e.total) * 100);
-            const displayPct = Math.min(99, Math.max(0, rawPct));
-            _setFloatingRingProgress(displayPct, 'uploading');
+            if (!e.lengthComputable || e.total <= 0 || isUserCancelling) return;
+            const rawRatio = Math.min(1, Math.max(0, e.loaded / e.total));
+            const mappedPct = Math.min(stage1MaxPct, Math.floor(rawRatio * stage1MaxPct));
+            maxDisplayedPct = Math.max(maxDisplayedPct, mappedPct);
+            _setFloatingRingProgress(maxDisplayedPct, 'uploading');
             if (sizeMetaEl) {
                 sizeMetaEl.textContent = `• ${_formatUploadBytes(e.loaded)} / ${_formatUploadBytes(e.total)}`;
                 sizeMetaEl.classList.remove('hidden');
@@ -875,15 +986,33 @@ SDH.Moments = (function() {
         };
 
         xhr.upload.onload = function () {
-            _setFloatingRingProgress(100, 'finalizing');
-            if (titleEl) titleEl.textContent = 'Finalizing moment...';
-            if (subEl) subEl.textContent = 'Saving to Moments...';
-            sizeMetaEl?.classList.add('hidden');
-            cancelBtn?.classList.add('hidden');
+            if (isUserCancelling || xhr !== activeUploadXhr) return;
+            if (hasCloud) {
+                maxDisplayedPct = Math.max(maxDisplayedPct, 45);
+                _setFloatingRingProgress(maxDisplayedPct, 'uploading');
+                if (titleEl) titleEl.textContent = 'Uploading to cloud...';
+                cancelBtn?.classList.remove('hidden');
+                if (sizeMetaEl && payload.totalBytes > 0) {
+                    sizeMetaEl.textContent = `• 0 B / ${_formatUploadBytes(payload.totalBytes)}`;
+                    sizeMetaEl.classList.remove('hidden');
+                }
+                _startProgressPolling(payload.uploadId, xhr);
+            } else {
+                maxDisplayedPct = Math.max(maxDisplayedPct, 95);
+                _setFloatingRingProgress(maxDisplayedPct, 'finalizing');
+                if (titleEl) titleEl.textContent = 'Finalizing moment...';
+                if (subEl) subEl.textContent = 'Saving to Moments...';
+                sizeMetaEl?.classList.add('hidden');
+                cancelBtn?.classList.add('hidden');
+            }
         };
 
         xhr.onload = function () {
+            _stopProgressPolling();
+            const wasCancelled = isUserCancelling;
             activeUploadXhr = null;
+            activeUploadId = null;
+            isUserCancelling = false;
 
             if (xhr.status === 401 || (xhr.responseURL && xhr.responseURL.includes('/login/'))) {
                 _showFloatingUploadError('Session expired. Redirecting to login...');
@@ -898,10 +1027,24 @@ SDH.Moments = (function() {
                 json = JSON.parse(xhr.responseText);
             } catch (_) {}
 
+            if (wasCancelled || xhr.status === 499 || json?.status === 'cancelled') {
+                const popup = document.getElementById('momentUploadFloatingPopup');
+                if (popup) popup.classList.add('hidden');
+                _revokeUploadPreviewUrl(activeUploadPayload);
+                activeUploadPayload = null;
+                window.SDH?.Chat?.showToast?.('Moment upload cancelled.', 'info');
+                return;
+            }
+
             if (xhr.status >= 200 && xhr.status < 300 && json && json.status === 'ok') {
+                maxDisplayedPct = 100;
                 _setFloatingRingProgress(100, 'success');
                 if (titleEl) titleEl.textContent = 'Moment shared! ✨';
-                if (subEl) subEl.textContent = 'Live in Moments';
+                if (subEl) {
+                    subEl.classList.remove('whitespace-normal', 'break-words', 'line-clamp-2');
+                    subEl.classList.add('truncate');
+                    subEl.textContent = 'Live in Moments';
+                }
                 sizeMetaEl?.classList.add('hidden');
                 cancelBtn?.classList.add('hidden');
                 closeBtn?.classList.remove('hidden');
@@ -909,7 +1052,6 @@ SDH.Moments = (function() {
                 handleNewMomentEvent(json.moment);
                 setTimeout(() => fetchMoments(), 2000);
                 _resetUploadFormFields();
-                _positionFloatingUploadPopup();
 
                 floatAutoCloseTimer = setTimeout(() => {
                     dismissFloatingUpload();
@@ -921,12 +1063,18 @@ SDH.Moments = (function() {
         };
 
         xhr.onerror = function () {
+            _stopProgressPolling();
             activeUploadXhr = null;
+            activeUploadId = null;
+            isUserCancelling = false;
             _showFloatingUploadError('Network error. Check your connection.');
         };
 
         xhr.onabort = function () {
+            _stopProgressPolling();
             activeUploadXhr = null;
+            activeUploadId = null;
+            isUserCancelling = false;
             const popup = document.getElementById('momentUploadFloatingPopup');
             if (popup) popup.classList.add('hidden');
             _revokeUploadPreviewUrl(activeUploadPayload);
@@ -976,7 +1124,9 @@ SDH.Moments = (function() {
             return;
         }
 
+        const uploadId = _generateUploadId();
         const formData = new FormData();
+        formData.append('upload_id', uploadId);
         formData.append('moment_type', type);
         formData.append('caption', caption);
 
@@ -1008,11 +1158,13 @@ SDH.Moments = (function() {
             : (textContent.trim().slice(0, 32) || 'Text moment');
 
         activeUploadPayload = {
+            uploadId,
             formData,
             type,
             labelName,
             previewUrl,
             isVideo: type === 'video' || !!(mediaFile && mediaFile.type.startsWith('video/')),
+            hasUploadFiles: !!(mediaFile || songFile),
             totalBytes
         };
 
@@ -1047,16 +1199,226 @@ SDH.Moments = (function() {
         playMoment();
     }
 
+    function _clearPlaybackTimers() {
+        clearTimeout(progressTimer);
+        progressTimer = null;
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+    }
+
+    function _resetReplyDraft() {
+        isSendingReply = false;
+        const replyInput = document.getElementById('mvReplyInput');
+        if (replyInput) {
+            replyInput.value = '';
+            if (document.activeElement === replyInput) replyInput.blur();
+        }
+        document.getElementById('mvReplySendBtn')?.classList.add('hidden');
+    }
+
+    function _resetPauseState() {
+        _clearPlaybackTimers();
+        activePauseReasons.clear();
+        isMomentPaused = false;
+        momentElapsedMs = 0;
+        momentRunStartedAt = 0;
+        momentTotalMs = MOMENT_DURATION;
+    }
+
+    function pauseMoment(reason = 'manual') {
+        if (!currentUserId) return;
+        activePauseReasons.add(reason);
+        if (isMomentPaused) return;
+        isMomentPaused = true;
+
+        if (momentRunStartedAt > 0) {
+            momentElapsedMs = Math.min(momentTotalMs, momentElapsedMs + Math.max(0, performance.now() - momentRunStartedAt));
+            momentRunStartedAt = 0;
+        }
+
+        const vid = document.getElementById('mvVideo');
+        const userGroup = momentsData.find(g => g.user_id === currentUserId || String(g.user_id) === String(currentUserId));
+        const activeMoment = userGroup?.moments?.[currentMomentIndex];
+        const hasAudio = !!(activeMoment && (activeMoment.song_url || activeMoment.spotify_track_info?.preview_url));
+        if (vid && !vid.classList.contains('hidden') && !hasAudio && vid.readyState >= 1) {
+            momentElapsedMs = Math.max(momentElapsedMs, vid.currentTime * 1000);
+        }
+
+        _clearPlaybackTimers();
+
+        const activeBar = document.querySelector('#momentProgressContainer .moment-bar.active');
+        if (activeBar) activeBar.classList.add('paused');
+
+        if (vid && !vid.classList.contains('hidden') && !vid.paused) {
+            vid.pause();
+        }
+        if (currentAudio && !currentAudio.paused) {
+            currentAudio.pause();
+        }
+    }
+
+    function resumeMoment(reason = null) {
+        if (reason) activePauseReasons.delete(reason);
+        if (!currentUserId || !isMomentPaused) return;
+        if (activePauseReasons.size > 0 || isEditingCaption) return;
+
+        const userGroup = momentsData.find(g => g.user_id === currentUserId || String(g.user_id) === String(currentUserId));
+        if (!userGroup || currentMomentIndex >= userGroup.moments.length) return;
+        const moment = userGroup.moments[currentMomentIndex];
+
+        const vid = document.getElementById('mvVideo');
+        const hasActiveVideo = moment.moment_type === 'video' && vid && !vid.classList.contains('hidden');
+        const audioUrl = moment.song_url || (moment.spotify_track_info && moment.spotify_track_info.preview_url);
+
+        if (hasActiveVideo && !audioUrl && !isNaN(vid.duration) && vid.duration > 0) {
+            momentTotalMs = Math.min(vid.duration * 1000, MOMENT_DURATION);
+        }
+
+        const remainingMs = Math.max(0, momentTotalMs - momentElapsedMs);
+        if (remainingMs <= 80 && (!hasActiveVideo || vid.ended)) {
+            isMomentPaused = false;
+            nextMoment();
+            return;
+        }
+
+        isMomentPaused = false;
+        momentRunStartedAt = performance.now();
+
+        const activeBar = document.querySelector('#momentProgressContainer .moment-bar.active');
+        if (activeBar) {
+            if (!hasActiveVideo || audioUrl || (!isNaN(vid.duration) && vid.duration > 0)) {
+                activeBar.classList.add('ready');
+            }
+            activeBar.classList.remove('paused');
+        }
+
+        if (hasActiveVideo && vid.paused) {
+            vid.play().catch(e => console.warn('Video resume prevented:', e));
+        }
+        if (currentAudio && currentAudio.paused) {
+            currentAudio.play().catch(e => console.warn('Audio resume prevented:', e));
+        }
+
+        if (!hasActiveVideo || audioUrl || (!isNaN(vid.duration) && vid.duration > 0)) {
+            const safeRemaining = Math.max(250, remainingMs);
+            startCountdown(safeRemaining);
+            progressTimer = setTimeout(nextMoment, safeRemaining);
+        }
+    }
+
+    function _hideVideoOverlays() {
+        document.getElementById('mvVideoLoadingBadge')?.classList.add('hidden');
+        document.getElementById('mvVideoPlayBtn')?.classList.add('hidden');
+        document.getElementById('mvVideoMuteBtn')?.classList.add('hidden');
+    }
+
+    function _resetMediaElements() {
+        _hideVideoOverlays();
+        const img = document.getElementById('mvImage');
+        if (img) {
+            img.onload = null;
+            img.onerror = null;
+            img.removeAttribute('src');
+            img.classList.add('hidden');
+        }
+        const vid = document.getElementById('mvVideo');
+        if (vid) {
+            vid.onloadedmetadata = null;
+            vid.oncanplay = null;
+            vid.onplaying = null;
+            vid.onwaiting = null;
+            vid.ontimeupdate = null;
+            vid.onended = null;
+            vid.onerror = null;
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+            vid.classList.add('hidden');
+        }
+        const txt = document.getElementById('mvText');
+        if (txt) txt.classList.add('hidden');
+    }
+
+    function _syncVideoMuteButton(isMuted, showWhenUnmuted = false) {
+        const btn = document.getElementById('mvVideoMuteBtn');
+        if (!btn) return;
+        if (!isMuted && !showWhenUnmuted) {
+            btn.classList.add('hidden');
+            return;
+        }
+        btn.classList.remove('hidden');
+        const iconEl = btn.querySelector('.mv-mute-icon');
+        const textEl = btn.querySelector('.mv-mute-label');
+        if (iconEl) iconEl.textContent = isMuted ? '🔇' : '🔊';
+        if (textEl) textEl.textContent = isMuted ? 'Tap for sound' : 'Sound on';
+    }
+
+    async function _attemptVideoPlayback(vid, hasSoundtrack) {
+        if (!vid || isMomentPaused) return;
+        vid.muted = !!hasSoundtrack;
+        try {
+            await vid.play();
+            if (!hasSoundtrack) _syncVideoMuteButton(false, false);
+            document.getElementById('mvVideoPlayBtn')?.classList.add('hidden');
+        } catch (err) {
+            if (isMomentPaused) return;
+            if (!hasSoundtrack && !vid.muted) {
+                vid.muted = true;
+                try {
+                    await vid.play();
+                    _syncVideoMuteButton(true);
+                    document.getElementById('mvVideoPlayBtn')?.classList.add('hidden');
+                    return;
+                } catch (_) {}
+            }
+            document.getElementById('mvVideoLoadingBadge')?.classList.add('hidden');
+            document.getElementById('mvVideoPlayBtn')?.classList.remove('hidden');
+            pauseMoment('autoplay_blocked');
+        }
+    }
+
+    async function manualPlayVideo() {
+        const vid = document.getElementById('mvVideo');
+        if (!vid) return;
+        document.getElementById('mvVideoPlayBtn')?.classList.add('hidden');
+        const userGroup = momentsData.find(g => String(g.user_id) === String(currentUserId));
+        const activeMoment = userGroup?.moments?.[currentMomentIndex];
+        const hasSoundtrack = !!(activeMoment && (activeMoment.song_url || activeMoment.spotify_track_info?.preview_url));
+        vid.muted = !!hasSoundtrack;
+        try {
+            await vid.play();
+            if (!hasSoundtrack) _syncVideoMuteButton(false, true);
+        } catch (_) {
+            vid.muted = true;
+            try {
+                await vid.play();
+                if (!hasSoundtrack) _syncVideoMuteButton(true);
+            } catch (err2) {
+                console.warn('Manual video playback failed:', err2);
+                document.getElementById('mvVideoPlayBtn')?.classList.remove('hidden');
+                return;
+            }
+        }
+        resumeMoment('autoplay_blocked');
+    }
+
+    function toggleVideoMute() {
+        const vid = document.getElementById('mvVideo');
+        if (!vid) return;
+        vid.muted = !vid.muted;
+        _syncVideoMuteButton(vid.muted, true);
+        if (vid.paused && !isMomentPaused) {
+            vid.play().catch(() => {});
+        }
+    }
+
     function closeViewer() {
         document.getElementById('momentsViewerModal').classList.add('hidden');
         document.getElementById('momentsViewerModal').classList.remove('flex');
-        clearTimeout(progressTimer);
-        clearInterval(countdownTimer);
-        countdownTimer = null;
+        _resetPauseState();
+        _resetReplyDraft();
         cancelCaptionEditor(false);
-        const video = document.getElementById('mvVideo');
-        video.pause();
-        video.src = '';
+        _resetMediaElements();
         
         if (currentAudio) {
             currentAudio.pause();
@@ -1085,8 +1447,8 @@ SDH.Moments = (function() {
     }
 
     function playMoment() {
-        clearTimeout(progressTimer);
-        clearInterval(countdownTimer);
+        _resetPauseState();
+        _resetReplyDraft();
         const userGroup = momentsData.find(g => g.user_id === currentUserId || String(g.user_id) === String(currentUserId));
         if (!userGroup || currentMomentIndex >= userGroup.moments.length) {
             // Reached end for this user, try next user
@@ -1167,14 +1529,11 @@ SDH.Moments = (function() {
         });
 
         // Set Media
+        _resetMediaElements();
         const img = document.getElementById('mvImage');
         const vid = document.getElementById('mvVideo');
         const txt = document.getElementById('mvText');
         const caption = document.getElementById('mvCaption');
-
-        img.classList.add('hidden');
-        vid.classList.add('hidden');
-        txt.classList.add('hidden');
         if (window.SDH?.Mentions?.format) {
             caption.innerHTML = window.SDH.Mentions.format(moment.caption || '');
         } else {
@@ -1191,7 +1550,8 @@ SDH.Moments = (function() {
         }
         
         // Reset active bar animation duration
-        const activeBarFill = progressContainer.querySelector('.moment-bar.active .moment-bar-fill');
+        const activeBar = progressContainer.querySelector('.moment-bar.active');
+        const activeBarFill = activeBar ? activeBar.querySelector('.moment-bar-fill') : null;
 
         const stOverlay = document.getElementById('mvSoundtrackOverlay');
         stOverlay.classList.add('hidden');
@@ -1239,20 +1599,25 @@ SDH.Moments = (function() {
             mediaContainer.style.background = '';
         }
 
+        if (moment.storage_deleted) {
+            img.classList.add('hidden');
+            vid.classList.add('hidden');
+            vid.pause();
+            vid.removeAttribute('src');
+            if (currentAudio && !currentAudio.paused) currentAudio.pause();
+            const notice = moment.storage_deleted_message ||
+                `This ${moment.moment_type === 'video' ? 'video' : 'image'} has been deleted by developer/admin due to storage shortage.`;
+            pauseMoment('storage_deleted');
+            _showMomentErrorCard(moment, { isStorageDeleted: true, notice });
+            window.SDH?.Chat?.showToast?.(notice, 'warning');
+            return;
+        }
+
         if (moment.moment_type === 'image') {
             if (mediaContainer) mediaContainer.style.background = '';
             if (!moment.media_url) {
                 img.classList.add('hidden');
-                const errCard = document.getElementById('mvImageErrorCard');
-                if (errCard) {
-                    errCard.classList.remove('hidden');
-                    const errDesc = errCard.querySelector('p.text-xs');
-                    if (errDesc) {
-                        errDesc.textContent = isMine
-                            ? 'Your story media expired or server container restarted. Tap + to upload a fresh story.'
-                            : 'This story image is temporarily unavailable.';
-                    }
-                }
+                _handleMomentMediaLoadError(moment, isMine, 'Could not load this story image.');
             } else {
                 img.onload = function() {
                     const errCard = document.getElementById('mvImageErrorCard');
@@ -1262,20 +1627,15 @@ SDH.Moments = (function() {
                 img.onerror = function() {
                     console.error("Failed to load moment image:", moment.media_url);
                     this.classList.add('hidden');
-                    const errCard = document.getElementById('mvImageErrorCard');
-                    if (errCard) {
-                        errCard.classList.remove('hidden');
-                        const errDesc = errCard.querySelector('p.text-xs');
-                        if (errDesc) {
-                            errDesc.textContent = isMine
-                                ? 'Your story media expired or server container restarted. Tap + to upload a fresh story.'
-                                : 'Could not load this story image.';
-                        }
-                    }
+                    _handleMomentMediaLoadError(moment, isMine, 'Could not load this story image.');
                 };
                 img.src = moment.media_url;
             }
             if (activeBarFill) activeBarFill.style.animationDuration = `${displayDuration}ms`;
+            if (activeBar) activeBar.classList.add('ready');
+            momentTotalMs = displayDuration;
+            momentElapsedMs = 0;
+            momentRunStartedAt = performance.now();
             startCountdown(displayDuration);
             progressTimer = setTimeout(nextMoment, displayDuration);
         } else if (moment.moment_type === 'text') {
@@ -1287,27 +1647,64 @@ SDH.Moments = (function() {
             txt.classList.remove('hidden');
             document.getElementById('mvMediaContainer').style.background = `linear-gradient(135deg, hsl(${Math.random()*360}, 70%, 50%), hsl(${Math.random()*360}, 70%, 30%))`;
             if (activeBarFill) activeBarFill.style.animationDuration = `${displayDuration}ms`;
+            if (activeBar) activeBar.classList.add('ready');
+            momentTotalMs = displayDuration;
+            momentElapsedMs = 0;
+            momentRunStartedAt = performance.now();
             startCountdown(displayDuration);
             progressTimer = setTimeout(nextMoment, displayDuration);
         } else if (moment.moment_type === 'video') {
+            if (!moment.media_url) {
+                vid.classList.add('hidden');
+                _handleMomentMediaLoadError(moment, isMine, 'This story video is temporarily unavailable.');
+                return;
+            }
+
+            const loadBadge = document.getElementById('mvVideoLoadingBadge');
+            if (loadBadge) loadBadge.classList.remove('hidden');
+
             // Mute video if we have a soundtrack overriding it
-            vid.muted = !!audioUrl; 
-            
+            vid.muted = !!audioUrl;
+
             // Set up handlers before setting src to avoid race conditions
             vid.onloadedmetadata = () => {
                 let duration = Math.min((vid.duration * 1000) || MOMENT_DURATION, 30000); // 30s limit
                 if (audioUrl) duration = audioDuration; // Audio duration takes precedence
+                momentTotalMs = duration;
+                momentElapsedMs = 0;
                 if (activeBarFill) activeBarFill.style.animationDuration = `${duration}ms`;
+
+                if (isMomentPaused) {
+                    if (activeBar) activeBar.classList.add('paused', 'ready');
+                    if (!vid.paused) vid.pause();
+                    _clearPlaybackTimers();
+                    return;
+                }
+
+                if (activeBar) activeBar.classList.add('ready');
+                momentRunStartedAt = performance.now();
                 clearTimeout(progressTimer);
                 startCountdown(duration);
                 progressTimer = setTimeout(nextMoment, duration);
             };
 
+            vid.oncanplay = () => {
+                loadBadge?.classList.add('hidden');
+            };
+
+            vid.onplaying = () => {
+                loadBadge?.classList.add('hidden');
+                document.getElementById('mvVideoPlayBtn')?.classList.add('hidden');
+            };
+
+            vid.onwaiting = () => {
+                if (!isMomentPaused) loadBadge?.classList.remove('hidden');
+            };
+
             vid.ontimeupdate = () => {
                 // Enforce strict 30 second limit on video playback
-                if (!audioUrl && vid.currentTime >= 30.0) {
-                    clearTimeout(progressTimer);
-                    clearInterval(countdownTimer);
+                if (!isMomentPaused && !audioUrl && vid.currentTime >= 30.0) {
+                    _clearPlaybackTimers();
                     nextMoment();
                 }
             };
@@ -1315,25 +1712,131 @@ SDH.Moments = (function() {
             vid.onended = () => {
                 // If there's no custom soundtrack overriding, go to next moment immediately
                 if (!audioUrl) {
-                    clearTimeout(progressTimer);
-                    clearInterval(countdownTimer);
+                    _clearPlaybackTimers();
                     nextMoment();
                 }
             };
 
             vid.onerror = () => {
-                console.error("Video failed to load, skipping to next moment.");
-                clearTimeout(progressTimer);
-                clearInterval(countdownTimer);
-                progressTimer = setTimeout(nextMoment, 3000);
+                loadBadge?.classList.add('hidden');
+                document.getElementById('mvVideoPlayBtn')?.classList.add('hidden');
+                console.error("Failed to load moment video:", moment.media_url);
+                vid.classList.add('hidden');
+                _handleMomentMediaLoadError(moment, isMine, 'Could not play this story video.');
             };
 
             vid.src = moment.media_url;
             vid.classList.remove('hidden');
-            
-            vid.play().catch(e => {
-                console.warn('Video autoplay prevented:', e);
+            vid.load();
+
+            if (!isMomentPaused) {
+                _attemptVideoPlayback(vid, !!audioUrl);
+            }
+        }
+    }
+
+    function _showMomentErrorCard(moment, { isStorageDeleted = false, isMine = false, notice = '' } = {}) {
+        const errCard = document.getElementById('mvImageErrorCard');
+        if (!errCard) return;
+        const iconEl = document.getElementById('mvErrorCardIcon');
+        const titleEl = document.getElementById('mvErrorCardTitle');
+        const descEl = document.getElementById('mvErrorCardDesc');
+        const retryBtn = document.getElementById('mvErrorRetryBtn');
+        const nextBtn = document.getElementById('mvErrorNextBtn');
+
+        if (isStorageDeleted) {
+            if (iconEl) iconEl.textContent = '⚠️';
+            if (titleEl) titleEl.textContent = moment?.moment_type === 'video' ? 'Video Deleted' : 'Media Deleted';
+            if (descEl) {
+                descEl.textContent = notice || `This ${moment?.moment_type === 'video' ? 'video' : 'image'} has been deleted by developer/admin due to storage shortage.`;
+            }
+            retryBtn?.classList.add('hidden');
+            nextBtn?.classList.remove('hidden');
+        } else {
+            if (iconEl) iconEl.textContent = moment?.moment_type === 'video' ? '🎬' : '🖼️';
+            if (titleEl) titleEl.textContent = 'Media Unavailable';
+            if (descEl) {
+                descEl.textContent = isMine
+                    ? 'Your story media expired or server container restarted. Tap + to upload a fresh story.'
+                    : (notice || 'Could not load this story media.');
+            }
+            retryBtn?.classList.remove('hidden');
+            nextBtn?.classList.add('hidden');
+        }
+        errCard.classList.remove('hidden');
+    }
+
+    async function _handleMomentMediaLoadError(moment, isMine, fallbackText) {
+        pauseMoment('storage_deleted');
+        try {
+            const res = await fetch(`/messaging/api/moments/${moment.id}/verify-media/`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'X-CSRFToken': window.SDH_DATA?.csrfToken || '',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
             });
+            if (res.ok) {
+                const json = await res.json();
+                if (json && json.storage_deleted) {
+                    moment.storage_deleted = true;
+                    moment.media_url = null;
+                    moment.storage_deleted_message = json.notice;
+                    if (currentUserId && String(currentUserId) === String(moment.user_id || currentUserId)) {
+                        const ug = momentsData.find(g => String(g.user_id) === String(currentUserId));
+                        const cur = ug?.moments?.[currentMomentIndex];
+                        if (cur && String(cur.id) === String(moment.id)) {
+                            _showMomentErrorCard(moment, { isStorageDeleted: true, notice: json.notice });
+                            window.SDH?.Chat?.showToast?.(json.notice, 'warning');
+                        }
+                    }
+                    return;
+                }
+            }
+        } catch (_) {}
+
+        if (currentUserId) {
+            const ug = momentsData.find(g => String(g.user_id) === String(currentUserId));
+            const cur = ug?.moments?.[currentMomentIndex];
+            if (cur && String(cur.id) === String(moment.id)) {
+                _showMomentErrorCard(moment, { isStorageDeleted: false, isMine, notice: fallbackText });
+            }
+        }
+    }
+
+    function handleMomentStorageDeletedEvent(data) {
+        if (!data || !data.moment_id) return;
+        const uid = data.user_id;
+        const mid = data.moment_id;
+        const kind = data.media_kind || 'video';
+        const notice = data.notice || `This ${kind} has been deleted by developer/admin due to storage shortage.`;
+
+        momentsData.forEach(group => {
+            if (!uid || String(group.user_id) === String(uid)) {
+                const m = (group.moments || []).find(item => String(item.id) === String(mid));
+                if (m) {
+                    m.media_url = null;
+                    m.storage_deleted = true;
+                    m.storage_deleted_message = notice;
+                }
+            }
+        });
+
+        window.SDH?.Chat?.showToast?.(notice, 'warning');
+
+        if (currentUserId && (!uid || String(currentUserId) === String(uid))) {
+            const ug = momentsData.find(g => String(g.user_id) === String(currentUserId));
+            const active = ug?.moments?.[currentMomentIndex];
+            if (active && String(active.id) === String(mid)) {
+                const vid = document.getElementById('mvVideo');
+                const img = document.getElementById('mvImage');
+                if (vid) { vid.pause(); vid.classList.add('hidden'); }
+                if (img) img.classList.add('hidden');
+                if (currentAudio && !currentAudio.paused) currentAudio.pause();
+                pauseMoment('storage_deleted');
+                _showMomentErrorCard(active, { isStorageDeleted: true, notice });
+            }
         }
     }
 
@@ -1376,10 +1879,7 @@ SDH.Moments = (function() {
         if (!userGroup) return;
         const moment = userGroup.moments[currentMomentIndex];
         
-        clearTimeout(progressTimer);
-        const vid = document.getElementById('mvVideo');
-        if (vid && !vid.paused) vid.pause();
-        if (currentAudio) currentAudio.pause();
+        pauseMoment('views');
 
         const overlay = document.getElementById('mvViewsOverlay');
         const list = document.getElementById('mvViewsList');
@@ -1401,22 +1901,38 @@ SDH.Moments = (function() {
 
         if (viewers.length > 0) {
             viewers.forEach(v => {
-                // Find if this viewer had any reaction
                 const reaction = reactions.find(r => r.user_id == v.id);
-                const reactionHtml = reaction ? `<span class="text-sm bg-white/10 px-2.5 py-0.5 rounded-full border border-white/10 shadow-lg animate-bounce" title="Reacted ${reaction.emoji}">${reaction.emoji}</span>` : '';
-                
-                list.insertAdjacentHTML('beforeend', `
-                    <div class="flex items-center justify-between p-2 hover:bg-white/5 rounded-xl cursor-default transition-colors">
-                        <div class="flex items-center gap-3">
-                            <img src="${v.avatar}" class="w-10 h-10 rounded-full border border-white/10 object-cover" />
-                            <span class="text-sm font-semibold text-white/90">${v.username}</span>
-                        </div>
-                        ${reactionHtml}
-                    </div>
-                `);
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between p-2 hover:bg-divine-surface rounded-xl cursor-default transition-colors';
+
+                const left = document.createElement('div');
+                left.className = 'flex items-center gap-3 min-w-0';
+
+                const avatar = document.createElement('img');
+                avatar.src = v.avatar || getSvgAvatar(v.username);
+                avatar.className = 'w-10 h-10 rounded-full border border-divine-border object-cover shrink-0';
+                avatar.onerror = () => { avatar.onerror = null; avatar.src = getSvgAvatar(v.username); };
+
+                const nameEl = document.createElement('span');
+                nameEl.className = 'text-sm font-semibold text-divine-text truncate';
+                nameEl.textContent = v.username;
+
+                left.appendChild(avatar);
+                left.appendChild(nameEl);
+                row.appendChild(left);
+
+                if (reaction) {
+                    const badge = document.createElement('span');
+                    badge.className = 'text-sm bg-divine-surface px-2.5 py-0.5 rounded-full border border-divine-border shadow-sm animate-bounce shrink-0';
+                    badge.title = `Reacted ${reaction.emoji}`;
+                    badge.textContent = reaction.emoji;
+                    row.appendChild(badge);
+                }
+
+                list.appendChild(row);
             });
         } else {
-            list.innerHTML = '<p class="text-center text-white/40 text-xs mt-10">No views yet.</p>';
+            list.innerHTML = '<p class="text-center text-divine-muted text-xs mt-10">No views yet.</p>';
         }
 
         overlay.classList.remove('hidden');
@@ -1429,7 +1945,7 @@ SDH.Moments = (function() {
         document.getElementById('mvViewsPanel').classList.add('translate-y-full');
         setTimeout(() => {
             document.getElementById('mvViewsOverlay').classList.add('hidden');
-            playMoment();
+            resumeMoment('views');
         }, 300);
     }
 
@@ -1484,35 +2000,55 @@ SDH.Moments = (function() {
         document.body.appendChild(floater);
         setTimeout(() => floater.remove(), 1500);
         
-        // Pause moment briefly
-        clearTimeout(progressTimer);
-        setTimeout(playMoment, 1000);
+        // Pause moment briefly without resetting progress (keep paused if already composing a reply)
+        if (!activePauseReasons.has('reply') && !isEditingCaption) {
+            pauseMoment('reaction');
+            setTimeout(() => resumeMoment('reaction'), 900);
+        }
     }
 
     async function sendReply() {
         const input = document.getElementById('mvReplyInput');
-        const text = input.value.trim();
-        if (!text) return;
+        const text = input ? input.value.trim() : '';
+        if (!text || isSendingReply) return;
 
-        const userGroup = momentsData.find(g => g.user_id === currentUserId);
+        const userGroup = momentsData.find(g => g.user_id === currentUserId || String(g.user_id) === String(currentUserId));
         if (!userGroup) return;
-        
+
         if (userGroup.username === window.SDH_DATA.currentUser) {
             input.value = '';
+            document.getElementById('mvReplySendBtn')?.classList.add('hidden');
             return;
         }
 
         const moment = userGroup.moments[currentMomentIndex];
+        isSendingReply = true;
+        pauseMoment('reply');
+        const sendBtn = document.getElementById('mvReplySendBtn');
+        if (sendBtn) sendBtn.disabled = true;
 
-        await sendDirectMessage(userGroup.username, text, moment.id);
-        input.value = '';
-        
-        // Toast
-        const floater = document.createElement('div');
-        floater.innerText = "Reply Sent ✓";
-        floater.className = 'fixed top-20 left-1/2 -translate-x-1/2 bg-white text-black px-4 py-2 rounded-full font-bold shadow-2xl animate-float-up z-[100]';
-        document.body.appendChild(floater);
-        setTimeout(() => floater.remove(), 2000);
+        try {
+            const ok = await sendDirectMessage(userGroup.username, text, moment.id);
+            if (ok) {
+                input.value = '';
+                sendBtn?.classList.add('hidden');
+
+                // Toast
+                const floater = document.createElement('div');
+                floater.innerText = "Reply Sent ✓";
+                floater.className = 'fixed top-20 left-1/2 -translate-x-1/2 bg-white text-black px-4 py-2 rounded-full font-bold shadow-2xl animate-float-up z-[100]';
+                document.body.appendChild(floater);
+                setTimeout(() => floater.remove(), 2000);
+
+                if (document.activeElement === input) input.blur();
+                resumeMoment('reply');
+            } else {
+                window.SDH?.Chat?.showToast?.('Failed to send reply. Please try again.', 'error');
+            }
+        } finally {
+            isSendingReply = false;
+            if (sendBtn) sendBtn.disabled = false;
+        }
     }
 
     async function sendDirectMessage(username, text, momentId) {
@@ -1525,7 +2061,7 @@ SDH.Moments = (function() {
             if (momentId) {
                 payload.moment_id = momentId;
             }
-            await fetch('/messaging/api/save/', {
+            const res = await fetch('/messaging/api/save/', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1533,8 +2069,10 @@ SDH.Moments = (function() {
                 },
                 body: JSON.stringify(payload)
             });
+            return !!res.ok;
         } catch (e) {
-            console.error("Failed to send reaction", e);
+            console.error("Failed to send reply", e);
+            return false;
         }
     }
 
@@ -1566,6 +2104,12 @@ SDH.Moments = (function() {
             } else {
                 fetchMoments().then(() => playMoment());
             }
+        } else if (moment.moment_type === 'video') {
+            if (moment.media_url) {
+                playMoment();
+            } else {
+                fetchMoments().then(() => playMoment());
+            }
         }
     }
 
@@ -1578,12 +2122,7 @@ SDH.Moments = (function() {
         if (!moment) return;
 
         isEditingCaption = true;
-        // Pause playback timers and media while editing
-        clearTimeout(progressTimer);
-        clearInterval(countdownTimer);
-        const vid = document.getElementById('mvVideo');
-        if (vid && !vid.paused) vid.pause();
-        if (currentAudio && !currentAudio.paused) currentAudio.pause();
+        pauseMoment('caption');
 
         const ownerControls = document.getElementById('mvOwnerControls');
         const captionEditor = document.getElementById('mvCaptionEditor');
@@ -1606,7 +2145,7 @@ SDH.Moments = (function() {
         if (ownerControls) ownerControls.classList.remove('hidden');
 
         if (resumePlay && currentUserId) {
-            playMoment();
+            resumeMoment('caption');
         }
     }
 
@@ -1705,6 +2244,8 @@ SDH.Moments = (function() {
         closeViewer,
         nextMoment,
         prevMoment,
+        manualPlayVideo,
+        toggleVideoMute,
         deleteCurrentMoment,
         sendReaction,
         sendReply,
@@ -1716,6 +2257,7 @@ SDH.Moments = (function() {
         showSoundtrackUnavailable,
         handleNewMomentEvent,     // Exposed for chat.js WS event routing
         handleDeleteMomentEvent,  // Exposed for chat.js WS event routing
+        handleMomentStorageDeletedEvent,
         handleMomentViewedEvent,  // Exposed for chat.js WS event routing
         handleMomentReactedEvent, // Exposed for chat.js WS event routing
         handleUpdateMomentCaptionEvent, // Exposed for chat.js WS event routing

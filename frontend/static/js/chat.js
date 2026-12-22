@@ -551,6 +551,7 @@ SDH.Chat = (() => {
       case 'message_read': _setMsgStatus(data.message_id, 'read'); break;
       case 'presence': handlePresence(data); break;
       case 'message_removed': handleMessageRemoved(data); break;
+      case 'media_storage_deleted': handleMediaStorageDeleted(data); break;
       case 'message_starred': handleMessageStarred(data); break;
       case 'chat_cleared': handleChatCleared(data); break;
       case 'message_edited': await handleMessageEdited(data); break;
@@ -574,6 +575,7 @@ SDH.Chat = (() => {
       case 'user_settings_updated': handleUserSettingsUpdated(data); break;
       case 'new_moment': SDH.Moments?.handleNewMomentEvent?.(data.moment); break;
       case 'delete_moment': SDH.Moments?.handleDeleteMomentEvent?.(data.user_id, data.moment_id); break;
+      case 'moment_storage_deleted': SDH.Moments?.handleMomentStorageDeletedEvent?.(data); break;
       case 'moment_viewed': SDH.Moments?.handleMomentViewedEvent?.(data.moment_id, data.viewer); break;
       case 'moment_reacted': SDH.Moments?.handleMomentReactedEvent?.(data.moment_id, data.reaction); break;
       case 'update_moment_caption': SDH.Moments?.handleUpdateMomentCaptionEvent?.(data.user_id, data.moment_id, data.caption); break;
@@ -1440,7 +1442,8 @@ SDH.Chat = (() => {
 
     const isViewOnce = Boolean(data.is_view_once);
     const viewOnceOpened = Boolean(data.view_once_opened);
-    const hasFile = !(isViewOnce && viewOnceOpened) && !!(data.has_file || data.file_id || data.message_type === 'file' || data.message_type === 'image' || data.message_type === 'video');
+    const isStorageDeleted = Boolean(data.storage_deleted || data.mime_type === 'application/x-sdh-storage-deleted');
+    const hasFile = !isStorageDeleted && !(isViewOnce && viewOnceOpened) && !!(data.has_file || data.file_id || data.message_type === 'file' || data.message_type === 'image' || data.message_type === 'video');
 
     const locPayload = data.location || (data.message_type === 'location' ? {
       latitude: data.latitude,
@@ -1466,6 +1469,9 @@ SDH.Chat = (() => {
       repliedMoment: data.replied_moment,
       isViewOnce: isViewOnce,
       viewOnceOpened: viewOnceOpened,
+      storageDeleted: isStorageDeleted,
+      storageDeletedMessage: data.storage_deleted_message || '',
+      mediaKind: data.media_kind || '',
       isStarred: Boolean(data.is_starred),
       isEdited: Boolean(data.is_edited),
       editedAt: data.edited_at,
@@ -1645,6 +1651,84 @@ SDH.Chat = (() => {
   // ═════════════════════════════════════════════════════════════════════
   //  Professional Message Removal Handlers (Step 3 & 4)
   // ═════════════════════════════════════════════════════════════════════
+
+  const _recentlyNotifiedStorageDeleted = new Set();
+
+  function _buildStorageDeletedCardHtml(mediaKind, customNotice, origName) {
+    const kind = mediaKind || 'file';
+    const labelMap = {
+      video: 'video',
+      image: 'image',
+      pdf: 'PDF file',
+      audio: 'audio file',
+      file: 'file',
+    };
+    const notice = customNotice || `This ${labelMap[kind] || 'file'} has been deleted by developer/admin due to storage shortage.`;
+    const safeNotice = escapeHtml(notice);
+    const titleHtml = origName
+      ? `<p class="text-xs font-semibold text-amber-800 dark:text-amber-300 truncate max-w-full" title="${escapeHtml(origName)}">${escapeHtml(origName)}</p>`
+      : '';
+    return `
+      <div class="media-msg file-msg w-[min(280px,100%)] sm:w-[min(330px,100%)] max-w-full min-w-0 cursor-pointer select-none"
+           onclick="SDH.Chat.showToast('${_esc(notice)}', 'warning')">
+        <div class="flex items-start gap-2.5 p-3 rounded-2xl bg-amber-50/95 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-500/35 shadow-sm w-full box-border min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-amber-500/15 dark:bg-amber-500/20 border border-amber-500/30 flex items-center justify-center flex-shrink-0 text-amber-600 dark:text-amber-400 text-base">
+            ⚠️
+          </div>
+          <div class="min-w-0 flex-1 space-y-0.5">
+            ${titleHtml}
+            <p class="text-xs text-slate-800 dark:text-amber-100/90 leading-snug break-words font-medium">${safeNotice}</p>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function handleMediaStorageDeleted(data) {
+    if (!data || !data.message_id) return;
+    const mid = data.message_id;
+    const notice = data.message || `This ${data.media_kind || 'file'} has been deleted by developer/admin due to storage shortage.`;
+
+    if (window.SDH?.MediaViewer?.evictBlob) {
+      window.SDH.MediaViewer.markStorageDeletedIfOpen?.(mid, notice);
+    }
+
+    const toastKey = String(mid);
+    if (!_recentlyNotifiedStorageDeleted.has(toastKey)) {
+      _recentlyNotifiedStorageDeleted.add(toastKey);
+      showToast(notice, 'warning');
+      setTimeout(() => _recentlyNotifiedStorageDeleted.delete(toastKey), 3000);
+    }
+
+    const bubbleRow = document.getElementById(`msg-${mid}`)
+      || document.querySelector(`[data-message-id="${mid}"]`)
+      || document.querySelector(`[data-file-id="${mid}"]`)?.closest('[data-message-id]');
+    if (bubbleRow) {
+      const msgBubble = bubbleRow.querySelector('.msg-bubble');
+      const mediaEl = bubbleRow.querySelector('[data-file-id]') || bubbleRow.querySelector('.media-msg, .file-msg');
+      const existingFilename = mediaEl?.querySelector('p[title]')?.getAttribute('title') || data.original_filename || '';
+      const cardHtml = _buildStorageDeletedCardHtml(data.media_kind, notice, existingFilename);
+      if (msgBubble) {
+        const mediaHolder = msgBubble.querySelector('.media-msg, .file-msg');
+        if (mediaHolder) {
+          mediaHolder.outerHTML = cardHtml;
+        } else {
+          msgBubble.classList.add('msg-bubble-frameless');
+          msgBubble.innerHTML = cardHtml;
+        }
+      }
+      // Remove stale Preview / Download dropdown actions if present
+      const menuBtn = bubbleRow.querySelector('.msg-menu-wrap');
+      if (menuBtn) {
+        menuBtn.querySelectorAll('button').forEach(btn => {
+          const txt = (btn.textContent || '').trim();
+          if (txt.includes('Preview / Open') || txt.startsWith('Download ')) {
+            btn.nextElementSibling?.classList.contains('border-t') && btn.nextElementSibling.remove();
+            btn.remove();
+          }
+        });
+      }
+    }
+  }
 
   function handleMessageRemoved(data) {
     const { message_id, removal_scope, removed_by } = data;
@@ -2771,6 +2855,7 @@ SDH.Chat = (() => {
       hasServerFile = false, fileId = null, fileData = null,
       isDelivered = false, isRead = false, repliedMoment = null,
       isViewOnce = false, viewOnceOpened = false, isStarred = false,
+      storageDeleted = false, storageDeletedMessage = '', mediaKind = '',
       location = null, isEdited = false, editedAt = null
     } = opts;
 
@@ -2814,7 +2899,8 @@ SDH.Chat = (() => {
 
     const innerHtml = _buildMessageContent({
       messageType, content, originalFilename, mimeType, hasServerFile, fileId, fileData,
-      isViewOnce, viewOnceOpened, messageId, location, isFromMe, sender, timestamp
+      isViewOnce, viewOnceOpened, storageDeleted, storageDeletedMessage, mediaKind,
+      messageId, location, isFromMe, sender, timestamp
     });
 
     const isTemp = String(messageId).startsWith('temp_');
@@ -2827,7 +2913,7 @@ SDH.Chat = (() => {
       else initTickStatus = 'sent';
     }
 
-    const dlBtnHtml = ((hasServerFile && fileId) || fileData) && !isViewOnce ? `
+    const dlBtnHtml = !storageDeleted && ((hasServerFile && fileId) || fileData) && !isViewOnce ? `
             <button onclick="${fileId ? `SDH.MediaViewer?.open({fileId:${Number(fileId)},fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType)}',messageType:'${_esc(messageType)}'})` : `SDH.MediaViewer?.open({fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType)}',messageType:'${_esc(messageType)}',src:'${fileData}'})`}"
                     class="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-divine-text hover:bg-divine-surface transition-colors text-left font-medium">
               <svg class="w-3.5 h-3.5 flex-shrink-0 text-divine-gold" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2915,18 +3001,31 @@ SDH.Chat = (() => {
     if (repliedMoment) {
       const rm = repliedMoment;
       let mediaPreview = '';
-      if (rm.moment_type === 'image' || rm.moment_type === 'video') {
-        mediaPreview = rm.media_url ? `<img src="${rm.media_url}" class="w-8 h-10 object-cover rounded border border-white/10" />` : `<div class="w-8 h-10 bg-black/20 rounded border border-white/10 flex items-center justify-center text-[9px] text-white/50">Exp</div>`;
+      if (rm.storage_deleted) {
+        mediaPreview = `<div class="sdh-moment-reply-thumb-fallback w-8 h-10 rounded border shrink-0 flex items-center justify-center text-[11px] font-semibold">⚠️</div>`;
+      } else if (rm.moment_type === 'video') {
+        mediaPreview = rm.media_url
+          ? `<div class="sdh-moment-reply-thumb relative w-8 h-10 rounded overflow-hidden shrink-0 border border-black/15 dark:border-white/15 bg-slate-900 flex items-center justify-center">
+               <video src="${escapeHtml(rm.media_url)}#t=0.2" class="w-full h-full object-cover" muted playsinline preload="metadata"></video>
+               <span class="absolute inset-0 flex items-center justify-center bg-black/25 text-white text-[10px] pointer-events-none">▶</span>
+             </div>`
+          : `<div class="sdh-moment-reply-thumb-fallback w-8 h-10 rounded border shrink-0 flex items-center justify-center text-[10px] font-semibold">▶</div>`;
+      } else if (rm.moment_type === 'image') {
+        mediaPreview = rm.media_url
+          ? `<div class="sdh-moment-reply-thumb w-8 h-10 rounded overflow-hidden shrink-0 border border-black/15 dark:border-white/15 bg-slate-900/80 flex items-center justify-center">
+               <img src="${escapeHtml(rm.media_url)}" class="w-full h-full object-cover" onerror="this.outerHTML='<span class=\\'text-[11px] text-white/90\\'>📷</span>';" />
+             </div>`
+          : `<div class="sdh-moment-reply-thumb-fallback w-8 h-10 rounded border shrink-0 flex items-center justify-center text-[9px] font-semibold">Exp</div>`;
       } else {
-        mediaPreview = `<div class="w-8 h-10 bg-black/20 rounded border border-white/10 flex items-center justify-center text-[8px] overflow-hidden p-1 text-center text-white/80">${escapeHtml(rm.text_content ? rm.text_content.substring(0, 10) : 'Text')}</div>`;
+        mediaPreview = `<div class="w-8 h-10 bg-gradient-to-br from-purple-600 to-indigo-700 rounded border border-purple-400/30 shrink-0 flex items-center justify-center text-[8px] font-semibold overflow-hidden p-1 text-center text-white leading-tight">${escapeHtml(rm.text_content ? rm.text_content.substring(0, 10) : 'Text')}</div>`;
       }
 
       repliedMomentHtml = `
-          <div class="flex items-center gap-2 bg-black/10 p-1.5 rounded-lg mb-2 border-l-4 border-divine-gold select-none">
+          <div class="sdh-moment-reply-quote flex items-center gap-2 p-1.5 rounded-lg mb-2 border-l-4 select-none min-w-0">
             ${mediaPreview}
             <div class="flex flex-col flex-1 min-w-0 pr-2">
-              <span class="text-[10px] font-bold text-divine-gold uppercase tracking-widest">Story</span>
-              <span class="text-xs text-divine-text/80 truncate opacity-80">Replying to moment</span>
+              <span class="sdh-moment-reply-label text-[10px] font-bold uppercase tracking-widest">Story</span>
+              <span class="sdh-moment-reply-text text-xs truncate">Replying to moment</span>
             </div>
           </div>
         `;
@@ -2972,7 +3071,14 @@ SDH.Chat = (() => {
   }
 
   function _buildMessageContent({ messageType, content, originalFilename, mimeType,
-    hasServerFile, fileId, fileData = null, isViewOnce, viewOnceOpened, messageId, location, isFromMe, sender, timestamp }) {
+    hasServerFile, fileId, fileData = null, isViewOnce, viewOnceOpened,
+    storageDeleted = false, storageDeletedMessage = '', mediaKind = '',
+    messageId, location, isFromMe, sender, timestamp }) {
+
+    if (storageDeleted || mimeType === 'application/x-sdh-storage-deleted') {
+      const detectedKind = mediaKind || (messageType === 'video' ? 'video' : messageType === 'image' ? 'image' : ((originalFilename || '').toLowerCase().endsWith('.pdf') ? 'pdf' : 'file'));
+      return _buildStorageDeletedCardHtml(detectedKind, storageDeletedMessage || content, originalFilename);
+    }
 
     if (messageType === 'location' || location) {
       if (window.SDH?.LocationShare?.buildCardHtml) {
@@ -4092,8 +4198,8 @@ SDH.Chat = (() => {
         const isFromMe = msg.sender === window.SDH_DATA.currentUser;
         // Deleted-for-all messages render as a placeholder; no menu shown
         const effectiveType = msg.is_deleted_for_all ? 'deleted' : msg.message_type;
-        let content = (effectiveType === 'text' || effectiveType === 'location') ? (msg.message || '') : null;
-        if (effectiveType === 'text' && msg.is_encrypted && msg.encryption_iv && window.SDH?.E2E) {
+        let content = (effectiveType === 'text' || effectiveType === 'location' || msg.storage_deleted) ? (msg.message || '') : null;
+        if (effectiveType === 'text' && !msg.storage_deleted && msg.is_encrypted && msg.encryption_iv && window.SDH?.E2E) {
           content = await window.SDH.E2E.decrypt(msg.message, msg.encryption_iv, username);
         }
         const realMsgId = msg.id || msg.message_id;
@@ -4104,14 +4210,17 @@ SDH.Chat = (() => {
           location: msg.location || null,
           originalFilename: msg.original_filename, mimeType: msg.mime_type,
           timestamp: msg.timestamp, messageId: realMsgId,
-          hasServerFile: !msg.is_deleted_for_all && !(msg.is_view_once && msg.view_once_opened) && (msg.has_file || Boolean(msg.file_id)),
-          fileId: msg.is_deleted_for_all ? null : (msg.file_id || null),
+          hasServerFile: !msg.is_deleted_for_all && !msg.storage_deleted && !(msg.is_view_once && msg.view_once_opened) && (msg.has_file || Boolean(msg.file_id)),
+          fileId: (msg.is_deleted_for_all || msg.storage_deleted) ? null : (msg.file_id || null),
           fileData: msg.file_data || null,
           isDelivered: msg.is_delivered || false,
           isRead: msg.is_read || false,
           repliedMoment: msg.replied_moment,
           isViewOnce: Boolean(msg.is_view_once),
           viewOnceOpened: Boolean(msg.view_once_opened),
+          storageDeleted: Boolean(msg.storage_deleted),
+          storageDeletedMessage: msg.storage_deleted_message || '',
+          mediaKind: msg.media_kind || '',
           isStarred: Boolean(msg.is_starred),
           isEdited: Boolean(msg.is_edited),
           editedAt: msg.edited_at,
@@ -7707,8 +7816,8 @@ SDH.Chat = (() => {
           continue;
         }
 
-        let content = (effectiveType === 'text' || effectiveType === 'location') ? (msg.message || '') : null;
-        if (effectiveType === 'text' && msg.is_encrypted && msg.encryption_iv && window.SDH?.E2E) {
+        let content = (effectiveType === 'text' || effectiveType === 'location' || msg.storage_deleted) ? (msg.message || '') : null;
+        if (effectiveType === 'text' && !msg.storage_deleted && msg.is_encrypted && msg.encryption_iv && window.SDH?.E2E) {
           content = await window.SDH.E2E.decryptGroupMessage(msg.message, msg.encryption_iv, groupId);
         }
         renderedIds.add(String(msg.id));
@@ -7722,12 +7831,15 @@ SDH.Chat = (() => {
           mimeType: msg.mime_type,
           timestamp: msg.timestamp,
           messageId: msg.id,
-          hasServerFile: !(msg.is_view_once && msg.view_once_opened) && msg.has_file,
-          fileId: msg.file_id,
+          hasServerFile: !msg.storage_deleted && !(msg.is_view_once && msg.view_once_opened) && msg.has_file,
+          fileId: msg.storage_deleted ? null : msg.file_id,
           isDelivered: true,
           isRead: true,
           isViewOnce: Boolean(msg.is_view_once),
           viewOnceOpened: Boolean(msg.view_once_opened),
+          storageDeleted: Boolean(msg.storage_deleted),
+          storageDeletedMessage: msg.storage_deleted_message || '',
+          mediaKind: msg.media_kind || '',
           isStarred: Boolean(msg.is_starred),
           isEdited: Boolean(msg.is_edited),
           editedAt: msg.edited_at,
@@ -7923,6 +8035,8 @@ SDH.Chat = (() => {
     _onWsClose,
     _onWsReconnecting,
     // Professional deletion
+    handleMediaStorageDeleted,
+    showToast,
     _toggleMsgMenu,
     _removeFromMyView,
     _confirmDeleteForAll,

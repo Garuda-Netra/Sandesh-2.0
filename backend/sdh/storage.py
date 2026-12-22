@@ -35,3 +35,21 @@ class SmartMediaCloudinaryStorage(MediaCloudinaryStorage):
             return RESOURCE_TYPES['RAW']
         # Default for all media (moments, avatars, photos) in a media storage class is IMAGE:
         return RESOURCE_TYPES['IMAGE']
+
+    def url(self, name):
+        """
+        Return HTTPS Cloudinary URLs and ensure extensionless video public_ids
+        resolve with an explicit .mp4 suffix for cross-browser <video> playback.
+        """
+        resolved = super().url(name)
+        if not isinstance(resolved, str):
+            return resolved
+        if resolved.startswith('http://res.cloudinary.com'):
+            resolved = 'https://res.cloudinary.com' + resolved[len('http://res.cloudinary.com'):]
+
+        if self._get_resource_type(name) == RESOURCE_TYPES['VIDEO'] and 'res.cloudinary.com' in resolved:
+            path_part, sep, query_part = resolved.partition('?')
+            last_seg = path_part.rsplit('/', 1)[-1]
+            if last_seg and '.' not in last_seg:
+                resolved = f"{path_part}.mp4{sep}{query_part}" if sep else f"{path_part}.mp4"
+        return resolved

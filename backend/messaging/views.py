@@ -7,6 +7,7 @@ Main chat interface and message history API.
 import json
 import os
 import re
+import uuid
 import requests
 import base64
 import logging
@@ -19,14 +20,16 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.http import JsonResponse, FileResponse, HttpResponseNotAllowed
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
-from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from django.db.models import Q
 from django.conf import settings
 from django.utils import timezone
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.core.files.storage import default_storage
 
 from channels.layers import get_channel_layer
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 
 import secrets
 import time
@@ -35,6 +38,17 @@ from django.contrib.auth.hashers import make_password, check_password
 from .models import Message, Group, GroupMembership, GroupMessage, GroupMessageRead, ChatLock, UserSecurityCredential, Moment, MomentPrivacySetting, GroupE2EKey, PinnedChat
 from .chatbot import generate_chatbot_reply
 from .file_security import validate_uploaded_file
+from .media_cleanup import (
+    MOMENT_STORAGE_DELETED_MARKER,
+    STORAGE_DELETED_MIME,
+    cloudinary_public_id_variants,
+    delete_media_from_storage,
+    detect_media_kind,
+    get_cloudinary_credentials as _get_cloudinary_credentials,
+    resolve_moment_media_url,
+    storage_deleted_notice,
+    verify_cloudinary_asset_missing,
+)
 from users.models import UserProfile, Friendship, UserSettings
 
 # Maximum file size accepted (5 MB)
@@ -410,6 +424,7 @@ def chat_view(request):
         'pinned_chats_count': len(pinned_user_ids) + len(pinned_group_ids) + (1 if is_saved_messages_pinned else 0),
         'user_settings': my_settings,
         'user_settings_json': user_settings_data,
+        'has_cloudinary': _is_cloudinary_storage_active(),
     }
     return render(request, 'messaging/chat.html', context)
 
@@ -507,8 +522,11 @@ def message_history(request, username):
             'is_starred': m.id in starred_msg_ids,
             'is_encrypted': getattr(m, 'is_encrypted', False),
             'encryption_iv': getattr(m, 'encryption_iv', ''),
-            'has_file': bool(m.file) and not (getattr(m, 'is_view_once', False) and getattr(m, 'view_once_opened', False)),
-            'file_id': (m.id if m.file else None) if not (getattr(m, 'is_view_once', False) and getattr(m, 'view_once_opened', False)) else None,
+            'has_file': bool(m.file) and m.mime_type != STORAGE_DELETED_MIME and not (getattr(m, 'is_view_once', False) and getattr(m, 'view_once_opened', False)),
+            'file_id': (m.id if m.file else None) if m.mime_type != STORAGE_DELETED_MIME and not (getattr(m, 'is_view_once', False) and getattr(m, 'view_once_opened', False)) else None,
+            'storage_deleted': m.mime_type == STORAGE_DELETED_MIME,
+            'storage_deleted_message': (m.message or storage_deleted_notice(detect_media_kind(m.message_type, '', m.original_filename or m.file_name or ''))) if m.mime_type == STORAGE_DELETED_MIME else '',
+            'media_kind': detect_media_kind(m.message_type, '' if m.mime_type == STORAGE_DELETED_MIME else m.mime_type, m.original_filename or m.file_name or ''),
             'is_deleted_for_all': m.is_deleted_for_all,
             'is_view_once': getattr(m, 'is_view_once', False),
             'view_once_opened': getattr(m, 'view_once_opened', False),
@@ -525,9 +543,10 @@ def message_history(request, username):
             } if m.message_type == 'location' else None,
             'replied_moment': {
                 'id': m.replied_moment.id,
-                'media_url': m.replied_moment.media.url if m.replied_moment.media else '',
+                'media_url': '' if (m.replied_moment.moment_type != Moment.MOMENT_TYPE_TEXT and m.replied_moment.text_content == MOMENT_STORAGE_DELETED_MARKER) else (resolve_moment_media_url(m.replied_moment) or ''),
                 'moment_type': m.replied_moment.moment_type,
-                'text_content': m.replied_moment.text_content
+                'text_content': '' if (m.replied_moment.moment_type != Moment.MOMENT_TYPE_TEXT and m.replied_moment.text_content == MOMENT_STORAGE_DELETED_MARKER) else m.replied_moment.text_content,
+                'storage_deleted': (m.replied_moment.moment_type != Moment.MOMENT_TYPE_TEXT and m.replied_moment.text_content == MOMENT_STORAGE_DELETED_MARKER),
             } if m.replied_moment else None,
         }
         for m in messages_page
@@ -619,11 +638,16 @@ def save_message(request):
                 'timestamp': msg.timestamp.isoformat(),
             }
             if replied_moment:
+                rm_deleted = (
+                    replied_moment.moment_type != Moment.MOMENT_TYPE_TEXT
+                    and replied_moment.text_content == MOMENT_STORAGE_DELETED_MARKER
+                )
                 payload['replied_moment'] = {
                     'id': replied_moment.id,
-                    'media_url': replied_moment.media.url if replied_moment.media else '',
+                    'media_url': '' if rm_deleted else (resolve_moment_media_url(replied_moment) or ''),
                     'moment_type': replied_moment.moment_type,
-                    'text_content': replied_moment.text_content
+                    'text_content': '' if rm_deleted else replied_moment.text_content,
+                    'storage_deleted': rm_deleted,
                 }
                 
             target_groups = {f"user_chat_{request.user.id}", f"user_chat_{receiver.id}"}
@@ -1219,6 +1243,21 @@ def download_file(request, file_id):
         if getattr(msg, 'is_view_once', False) and getattr(msg, 'view_once_opened', False):
             return JsonResponse({'error': 'This view-once media has already expired.'}, status=410)
 
+        if getattr(msg, 'mime_type', '') == STORAGE_DELETED_MIME:
+            kind = detect_media_kind(
+                getattr(msg, 'message_type', ''),
+                '',
+                getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
+            )
+            notice = getattr(msg, 'message', '') or storage_deleted_notice(kind)
+            return JsonResponse({
+                'error': notice,
+                'storage_deleted': True,
+                'media_kind': kind,
+                'message_id': msg.id,
+                'is_group': bool(getattr(msg, 'group_id', None)),
+            }, status=410)
+
         if not msg.file:
             return JsonResponse({'error': 'No file stored for this message.'}, status=404)
 
@@ -1521,6 +1560,7 @@ def download_file(request, file_id):
             last_auth_status = None
             last_cld_error = ''
             saw_network_error = False
+            saw_not_found = False
 
             for ru in remote_urls:
                 try:
@@ -1551,10 +1591,22 @@ def download_file(request, file_id):
                     if resp.status_code in (401, 403):
                         last_auth_status = resp.status_code
                         last_cld_error = resp.headers.get('x-cld-error', '') or last_cld_error
+                    elif resp.status_code in (404, 410):
+                        saw_not_found = True
                     resp.close()
                 except Exception:
                     saw_network_error = True
                     continue
+
+            if not last_auth_status and not saw_network_error and saw_not_found and cloud_name:
+                kind, notice = _mark_message_storage_deleted(msg, is_group=bool(getattr(msg, 'group_id', None)))
+                return JsonResponse({
+                    'error': notice,
+                    'storage_deleted': True,
+                    'media_kind': kind,
+                    'message_id': msg.id,
+                    'is_group': bool(getattr(msg, 'group_id', None)),
+                }, status=410)
 
             if last_auth_status in (401, 403):
                 detail = f' ({last_cld_error})' if last_cld_error else ''
@@ -1757,18 +1809,18 @@ def delete_for_all(request, message_id):
             status=403,
         )
 
-    # Delete physical file from storage and clear references
+    # Delete physical file from local storage AND Cloudinary and clear references
     if msg.file:
-        try:
-            if hasattr(msg.file, 'path') and os.path.isfile(msg.file.path):
-                os.remove(msg.file.path)
-            if hasattr(msg.file, 'delete'):
-                msg.file.delete(save=False)
-        except Exception:
-            pass  # log in production; do not halt the operation
+        delete_media_from_storage(
+            msg.file,
+            mime_type=getattr(msg, 'mime_type', '') or '',
+            message_type=getattr(msg, 'message_type', '') or '',
+            fallback_name=getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
+        )
         msg.file = None
         msg.file_name = ''
         msg.original_filename = ''
+        msg.mime_type = ''
 
     channel_layer = get_channel_layer()
 
@@ -1777,7 +1829,7 @@ def delete_for_all(request, message_id):
         msg.message = 'This message has been deleted.'
         msg.message_type = 'text'
         msg.save(update_fields=[
-            'message', 'message_type', 'file', 'file_name', 'original_filename'
+            'message', 'message_type', 'file', 'file_name', 'original_filename', 'mime_type'
         ])
 
         payload = {
@@ -1823,7 +1875,7 @@ def delete_for_all(request, message_id):
     msg.is_deleted_for_all = True
     msg.save(update_fields=[
         'message', 'message_type', 'is_deleted_for_all',
-        'file', 'file_name', 'original_filename',
+        'file', 'file_name', 'original_filename', 'mime_type',
     ])
 
     # Broadcast real-time update to all participants in this chat room and personal groups
@@ -1998,15 +2050,14 @@ def clear_chat(request, username):
         Q(sender=other_user, receiver=request.user)
     )
 
-    # Delete files from storage to prevent orphan media
+    # Delete files from storage & Cloudinary to prevent orphan media
     for msg in messages_qs.exclude(file='').exclude(file=None):
-        try:
-            if hasattr(msg.file, 'path') and os.path.isfile(msg.file.path):
-                os.remove(msg.file.path)
-            if hasattr(msg.file, 'delete'):
-                msg.file.delete(save=False)
-        except Exception:
-            pass  # log in production; do not halt the operation
+        delete_media_from_storage(
+            msg.file,
+            mime_type=getattr(msg, 'mime_type', '') or '',
+            message_type=getattr(msg, 'message_type', '') or '',
+            fallback_name=getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
+        )
 
     deleted_count, _ = messages_qs.delete()
 
@@ -2184,19 +2235,21 @@ def get_moments(request):
                 'moments': []
             }
         
-        media_url = None
-        if m.media and hasattr(m.media, 'name') and m.media.name:
-            try:
-                media_url = m.media.url
-            except Exception:
-                media_url = None
+        is_storage_deleted = (
+            m.moment_type != Moment.MOMENT_TYPE_TEXT
+            and m.text_content == MOMENT_STORAGE_DELETED_MARKER
+        )
+        media_url = resolve_moment_media_url(m) if not is_storage_deleted else None
 
+        moment_kind = 'video' if m.moment_type == Moment.MOMENT_TYPE_VIDEO else 'image'
         moment_data = {
             'id': m.id,
             'media_url': media_url,
-            'text_content': m.text_content,
+            'text_content': '' if is_storage_deleted else m.text_content,
             'caption': m.caption,
             'moment_type': m.moment_type,
+            'storage_deleted': is_storage_deleted,
+            'storage_deleted_message': storage_deleted_notice(moment_kind) if is_storage_deleted else '',
             'privacy_type': m.privacy_type,
             'song_url': m.song_file.url if m.song_file else None,
             'spotify_track_id': m.spotify_track_id,
@@ -2304,6 +2357,486 @@ def moment_privacy_settings(request):
     return HttpResponseNotAllowed(['GET', 'POST'])
 
 
+_MOMENT_UPLOAD_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{8,64}$')
+
+
+class _MomentUploadCancelled(Exception):
+    """Raised when an active Moment upload is cancelled mid-stream."""
+
+
+def _is_cloudinary_storage_active():
+    """Return True when default storage points to Cloudinary with credentials."""
+    return all(_get_cloudinary_credentials())
+
+
+def _mark_message_storage_deleted(msg, *, is_group=False):
+    """
+    Mark a chat/group message's attached file as deleted by developer/admin due to
+    storage shortage, persist it without losing the notice, and broadcast over WS.
+    """
+    kind = detect_media_kind(
+        getattr(msg, 'message_type', ''),
+        '' if getattr(msg, 'mime_type', '') == STORAGE_DELETED_MIME else getattr(msg, 'mime_type', ''),
+        getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
+    )
+    notice = storage_deleted_notice(kind)
+    if getattr(msg, 'mime_type', '') != STORAGE_DELETED_MIME or msg.file:
+        msg.file = None
+        msg.mime_type = STORAGE_DELETED_MIME
+        msg.message = notice
+        msg.save(update_fields=['file', 'mime_type', 'message'])
+
+    payload = {
+        'type': 'media_storage_deleted',
+        'message_id': msg.id,
+        'is_group': bool(is_group),
+        'group_id': getattr(msg, 'group_id', None) if is_group else None,
+        'media_kind': kind,
+        'message': notice,
+        'original_filename': getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
+    }
+    try:
+        channel_layer = get_channel_layer()
+        if is_group:
+            async_to_sync(channel_layer.group_send)(f'group_chat_{msg.group_id}', payload)
+            for member_id in msg.group.memberships.values_list('user_id', flat=True):
+                async_to_sync(channel_layer.group_send)(f'user_chat_{member_id}', payload)
+        else:
+            lo, hi = sorted([msg.sender_id, msg.receiver_id])
+            async_to_sync(channel_layer.group_send)(f'chat_{lo}__{hi}', payload)
+            async_to_sync(channel_layer.group_send)(f'user_chat_{msg.sender_id}', payload)
+            async_to_sync(channel_layer.group_send)(f'user_chat_{msg.receiver_id}', payload)
+    except Exception as exc:
+        logger.warning("Failed broadcasting media_storage_deleted: %s", exc)
+
+    return kind, notice
+
+
+def _get_moment_audience_user_ids(moment):
+    """Return user IDs (owner + allowed non-blocked friends) permitted to receive updates."""
+    recipients = {moment.user_id}
+    try:
+        my_profile = moment.user.profile
+        friend_profile_ids = Friendship.get_friend_profile_ids(my_profile)
+        friend_users = User.objects.filter(profile__id__in=friend_profile_ids)
+        privacy_ids = set(moment.privacy_users.values_list('id', flat=True))
+        for friend in friend_users:
+            blocked, _ = _is_chat_blocked(moment.user, friend)
+            if blocked:
+                continue
+            if moment.privacy_type == Moment.PRIVACY_ALL:
+                recipients.add(friend.id)
+            elif moment.privacy_type == Moment.PRIVACY_EXCLUDE and friend.id not in privacy_ids:
+                recipients.add(friend.id)
+            elif moment.privacy_type == Moment.PRIVACY_ONLY and friend.id in privacy_ids:
+                recipients.add(friend.id)
+    except Exception:
+        pass
+    return recipients
+
+
+def _mark_moment_storage_deleted(moment):
+    """
+    Mark a Moment's media as deleted due to storage shortage and broadcast
+    in real time to all permitted friends + owner.
+    """
+    kind = 'video' if moment.moment_type == Moment.MOMENT_TYPE_VIDEO else 'image'
+    notice = storage_deleted_notice(kind)
+    already_marked = (
+        moment.moment_type != Moment.MOMENT_TYPE_TEXT
+        and moment.text_content == MOMENT_STORAGE_DELETED_MARKER
+        and not moment.media
+    )
+    if not already_marked:
+        moment.media = None
+        if moment.moment_type != Moment.MOMENT_TYPE_TEXT:
+            moment.text_content = MOMENT_STORAGE_DELETED_MARKER
+        moment.save(update_fields=['media', 'text_content'])
+
+    payload = {
+        'type': 'moment_storage_deleted',
+        'moment_id': moment.id,
+        'user_id': moment.user_id,
+        'media_kind': kind,
+        'notice': notice,
+    }
+    try:
+        channel_layer = get_channel_layer()
+        for uid in _get_moment_audience_user_ids(moment):
+            async_to_sync(channel_layer.group_send)(f'user_chat_{uid}', payload)
+    except Exception as exc:
+        logger.warning("Failed broadcasting moment_storage_deleted: %s", exc)
+
+    return kind, notice
+
+
+def _moment_cache_keys(user_id, upload_id):
+    """Return (progress_key, cancel_key) for a validated Moment upload_id."""
+    if not upload_id or not _MOMENT_UPLOAD_ID_RE.match(upload_id):
+        return (None, None)
+    return (
+        f"sdh_moment_upload_{user_id}_{upload_id}",
+        f"sdh_moment_cancel_{user_id}_{upload_id}",
+    )
+
+
+def _set_moment_progress(progress_key, *, stage, sent=0, total=0, timeout=600):
+    """Persist throttled upload progress state in Django cache."""
+    if not progress_key:
+        return
+    pct = int(round((sent / total) * 100)) if total > 0 else 0
+    pct = max(0, min(100, pct))
+    cache.set(
+        progress_key,
+        {
+            'stage': stage,
+            'sent': int(sent),
+            'total': int(total),
+            'percent': pct,
+            'updated_at': time.time(),
+        },
+        timeout=timeout,
+    )
+
+
+def _get_uploaded_file_size(file_obj):
+    """Return byte size of an uploaded Django file without mutating its cursor."""
+    if not file_obj:
+        return 0
+    size = getattr(file_obj, 'size', None)
+    if isinstance(size, int) and size >= 0:
+        return size
+    pos = file_obj.tell()
+    file_obj.seek(0, os.SEEK_END)
+    size = file_obj.tell()
+    file_obj.seek(pos)
+    return max(0, int(size))
+
+
+class _MultipartFileStream:
+    """
+    Binary file-like multipart/form-data stream backed by an UploadedFile.
+
+    Reports byte-accurate transfer progress to Django cache during HTTP socket
+    writes and aborts immediately when the upload cancellation flag is set.
+    """
+
+    def __init__(
+        self,
+        prefix_bytes,
+        file_obj,
+        file_size,
+        suffix_bytes,
+        *,
+        progress_key=None,
+        cancel_key=None,
+        base_bytes=0,
+        combined_total=0,
+    ):
+        self._prefix = prefix_bytes
+        self._file = file_obj
+        self._file_size = int(file_size)
+        self._suffix = suffix_bytes
+        self._total = len(prefix_bytes) + self._file_size + len(suffix_bytes)
+        self._pos = 0
+        self._file_sent = 0
+        self._progress_key = progress_key
+        self._cancel_key = cancel_key
+        self._base_bytes = int(base_bytes)
+        self._combined_total = int(combined_total or self._file_size)
+        self._last_progress_ts = 0.0
+        self._last_progress_sent = 0
+        self._last_cancel_ts = 0.0
+        self._last_cancel_bytes = 0
+        self._file.seek(0)
+
+    def __len__(self):
+        return self._total
+
+    def tell(self):
+        return self._pos
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        if whence == os.SEEK_SET:
+            new_pos = offset
+        elif whence == os.SEEK_CUR:
+            new_pos = self._pos + offset
+        elif whence == os.SEEK_END:
+            new_pos = self._total + offset
+        else:
+            raise ValueError(f"Unsupported whence: {whence}")
+        new_pos = max(0, min(self._total, int(new_pos)))
+        self._pos = new_pos
+        prefix_len = len(self._prefix)
+        file_end = prefix_len + self._file_size
+        if new_pos <= prefix_len:
+            self._file_sent = 0
+            self._file.seek(0)
+        elif new_pos < file_end:
+            f_off = new_pos - prefix_len
+            self._file_sent = f_off
+            self._file.seek(f_off)
+        else:
+            self._file_sent = self._file_size
+            self._file.seek(self._file_size)
+        if new_pos == 0:
+            self._last_cancel_ts = 0.0
+            self._last_progress_ts = 0.0
+        self._last_cancel_bytes = self._file_sent
+        self._last_progress_sent = self._base_bytes + self._file_sent
+        return self._pos
+
+    def _check_cancelled(self, force=False):
+        if not self._cancel_key:
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_cancel_ts < 0.12) and (abs(self._file_sent - self._last_cancel_bytes) < 65536):
+            return
+        self._last_cancel_ts = now
+        self._last_cancel_bytes = self._file_sent
+        if cache.get(self._cancel_key):
+            raise _MomentUploadCancelled()
+
+    def _emit_progress(self, force=False):
+        if not self._progress_key:
+            return
+        overall_sent = min(self._combined_total, self._base_bytes + self._file_sent)
+        now = time.monotonic()
+        if (
+            not force
+            and (now - self._last_progress_ts < 0.15)
+            and (overall_sent - self._last_progress_sent < 131072)
+        ):
+            return
+        self._last_progress_ts = now
+        self._last_progress_sent = overall_sent
+        _set_moment_progress(
+            self._progress_key,
+            stage='cloud',
+            sent=overall_sent,
+            total=self._combined_total,
+        )
+
+    def read(self, size=-1):
+        self._check_cancelled()
+        remaining = self._total - self._pos
+        if remaining <= 0 or size == 0:
+            return b''
+        want = remaining if (size is None or size < 0) else min(int(size), remaining)
+
+        chunks = []
+        prefix_len = len(self._prefix)
+        file_end = prefix_len + self._file_size
+
+        while want > 0 and self._pos < self._total:
+            if self._pos < prefix_len:
+                take = min(want, prefix_len - self._pos)
+                chunks.append(self._prefix[self._pos:self._pos + take])
+                self._pos += take
+                want -= take
+            elif self._pos < file_end:
+                take = min(want, file_end - self._pos)
+                self._check_cancelled()
+                data = self._file.read(take)
+                if not data:
+                    # Pad/finish cleanly if underlying stream ended early
+                    break
+                chunks.append(data)
+                got = len(data)
+                self._pos += got
+                self._file_sent += got
+                want -= got
+                self._emit_progress(force=(self._file_sent >= self._file_size))
+            else:
+                suf_off = self._pos - file_end
+                take = min(want, len(self._suffix) - suf_off)
+                chunks.append(self._suffix[suf_off:suf_off + take])
+                self._pos += take
+                want -= take
+
+        return b''.join(chunks)
+
+
+def _stream_file_to_cloudinary(
+    file_obj,
+    *,
+    rel_path,
+    content_type,
+    filename,
+    resource_type,
+    cloud_name,
+    api_key,
+    api_secret,
+    progress_key=None,
+    cancel_key=None,
+    base_bytes=0,
+    combined_total=0,
+):
+    """Stream an uploaded Django file to Cloudinary with real-time progress and cancel checks."""
+    import cloudinary.utils
+
+    file_size = _get_uploaded_file_size(file_obj)
+    clean_rel = str(rel_path or '').replace('\\', '/').lstrip('/')
+    if hasattr(default_storage, '_prepend_prefix'):
+        prefixed = str(default_storage._prepend_prefix(clean_rel) or clean_rel).replace('\\', '/').lstrip('/')
+    else:
+        tag_prefix = str(getattr(default_storage, 'TAG', 'media') or 'media').strip('/')
+        prefixed = f"{tag_prefix}/{clean_rel}" if tag_prefix else clean_rel
+
+    if resource_type in ('image', 'video'):
+        public_id = os.path.splitext(prefixed)[0]
+    else:
+        public_id = prefixed
+
+    upload_tag = str(getattr(default_storage, 'TAG', 'media') or 'media').strip() or 'media'
+    timestamp = str(int(time.time()))
+    params_to_sign = {
+        'public_id': public_id,
+        'tags': upload_tag,
+        'timestamp': timestamp,
+    }
+    signature = cloudinary.utils.api_sign_request(params_to_sign, api_secret)
+
+    boundary = f"----SandeshMomentBoundary{uuid.uuid4().hex}"
+    fields = [
+        ('api_key', api_key),
+        ('public_id', public_id),
+        ('tags', upload_tag),
+        ('timestamp', timestamp),
+        ('signature', signature),
+    ]
+    part_chunks = [
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{val}\r\n"
+        ).encode('utf-8')
+        for name, val in fields
+    ]
+    safe_hdr_name = re.sub(r'["\\\r\n]', '_', os.path.basename(filename or 'upload.bin'))
+    part_chunks.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{safe_hdr_name}"\r\n'
+            f"Content-Type: {content_type or 'application/octet-stream'}\r\n\r\n"
+        ).encode('utf-8')
+    )
+    prefix_bytes = b''.join(part_chunks)
+    suffix_bytes = f"\r\n--{boundary}--\r\n".encode('utf-8')
+
+    stream = _MultipartFileStream(
+        prefix_bytes,
+        file_obj,
+        file_size,
+        suffix_bytes,
+        progress_key=progress_key,
+        cancel_key=cancel_key,
+        base_bytes=base_bytes,
+        combined_total=combined_total or file_size,
+    )
+    upload_url = f"https://api.cloudinary.com/v1_1/{cloud_name}/{resource_type}/upload"
+    resp = requests.post(
+        upload_url,
+        data=stream,
+        headers={'Content-Type': f'multipart/form-data; boundary={boundary}'},
+        timeout=(15, 600),
+    )
+
+    if cancel_key and cache.get(cancel_key):
+        # Even if Cloudinary just finished receiving the stream right as cancel arrived,
+        # destroy the uploaded asset and honor the cancellation.
+        try:
+            resp_json = resp.json() if resp.ok else {}
+            pid = resp_json.get('public_id') or public_id
+            if pid:
+                _cleanup_cloudinary_assets([(pid, resource_type)], cloud_name, api_key, api_secret)
+        except Exception:
+            pass
+        raise _MomentUploadCancelled()
+
+    if not resp.ok:
+        raise RuntimeError(f"Cloudinary returned HTTP {resp.status_code}")
+
+    data = resp.json()
+    final_public_id = data.get('public_id') or public_id
+    return final_public_id, resource_type
+
+
+def _cleanup_cloudinary_assets(assets, cloud_name, api_key, api_secret):
+    """Best-effort cleanup for partially uploaded Cloudinary assets on failure/cancel."""
+    if not assets or not (cloud_name and api_key and api_secret):
+        return
+    try:
+        import cloudinary
+        import cloudinary.uploader
+
+        cloudinary.config(cloud_name=cloud_name, api_key=api_key, api_secret=api_secret, secure=True)
+        for pid, rtype in assets:
+            if pid:
+                cloudinary.uploader.destroy(pid, resource_type=rtype or 'image')
+    except Exception as exc:
+        logger.warning("Cloudinary cleanup failed: %s", exc)
+
+
+@require_GET
+async def upload_moment_progress(request):
+    """
+    Poll real-time server-to-cloud progress for an active Moment upload.
+    Defined async so Daphne executes it concurrently with the active upload request.
+    """
+    user = await request.auser()
+    if not user or not user.is_authenticated:
+        return JsonResponse({'status': 'error', 'error': 'Authentication required.'}, status=401)
+
+    upload_id = (request.GET.get('upload_id') or '').strip()
+    progress_key, cancel_key = _moment_cache_keys(user.id, upload_id)
+    if not progress_key:
+        return JsonResponse({'status': 'error', 'error': 'Invalid upload_id.'}, status=400)
+
+    cancelled = await sync_to_async(cache.get, thread_sensitive=False)(cancel_key)
+    if cancelled:
+        return JsonResponse({'status': 'ok', 'stage': 'cancelled', 'sent': 0, 'total': 0, 'percent': 0})
+
+    data = await sync_to_async(cache.get, thread_sensitive=False)(progress_key)
+    if not isinstance(data, dict):
+        return JsonResponse({'status': 'ok', 'stage': 'pending', 'sent': 0, 'total': 0, 'percent': 0})
+
+    return JsonResponse({
+        'status': 'ok',
+        'stage': data.get('stage', 'cloud'),
+        'sent': int(data.get('sent', 0)),
+        'total': int(data.get('total', 0)),
+        'percent': int(data.get('percent', 0)),
+    })
+
+
+@csrf_protect
+@require_POST
+async def cancel_moment_upload(request):
+    """
+    Signal cancellation for an active Moment upload so backend cloud streaming aborts immediately.
+    """
+    user = await request.auser()
+    if not user or not user.is_authenticated:
+        return JsonResponse({'status': 'error', 'error': 'Authentication required.'}, status=401)
+
+    upload_id = (request.POST.get('upload_id') or '').strip()
+    if not upload_id and request.body:
+        try:
+            body_json = json.loads(request.body.decode('utf-8'))
+            if isinstance(body_json, dict):
+                upload_id = str(body_json.get('upload_id') or '').strip()
+        except Exception:
+            pass
+
+    _, cancel_key = _moment_cache_keys(user.id, upload_id)
+    if not cancel_key:
+        return JsonResponse({'status': 'error', 'error': 'Invalid upload_id.'}, status=400)
+
+    await sync_to_async(cache.set, thread_sensitive=False)(cancel_key, True, timeout=600)
+    return JsonResponse({'status': 'ok'})
+
+
 @csrf_protect
 @require_POST
 def upload_moment(request):
@@ -2312,6 +2845,9 @@ def upload_moment(request):
     """
     if not request.user.is_authenticated:
         return JsonResponse({'status': 'error', 'error': 'Session expired or not logged in. Please log in again.'}, status=401)
+    upload_id = (request.POST.get('upload_id') or request.META.get('HTTP_X_UPLOAD_ID') or '').strip()
+    progress_key, cancel_key = _moment_cache_keys(request.user.id, upload_id)
+
     moment_type = request.POST.get('moment_type', Moment.MOMENT_TYPE_IMAGE)
     caption = request.POST.get('caption', '').strip()
     text_content = request.POST.get('text_content', '').strip()
@@ -2329,9 +2865,10 @@ def upload_moment(request):
     song_file = request.FILES.get('song_file')
 
     # Security & size guards
+    media_meta = None
     if uploaded_file:
         try:
-            validate_uploaded_file(
+            media_meta = validate_uploaded_file(
                 uploaded_file,
                 allowed_categories=('image', 'video'),
                 max_size=15 * 1024 * 1024
@@ -2340,9 +2877,10 @@ def upload_moment(request):
             msg_text = exc.message if hasattr(exc, 'message') else str(exc)
             return JsonResponse({'error': msg_text}, status=400)
 
+    song_meta = None
     if song_file:
         try:
-            validate_uploaded_file(
+            song_meta = validate_uploaded_file(
                 song_file,
                 allowed_categories=('audio',),
                 max_size=5 * 1024 * 1024
@@ -2356,6 +2894,9 @@ def upload_moment(request):
     
     if moment_type == Moment.MOMENT_TYPE_TEXT and not text_content:
         return JsonResponse({'error': 'Text content is required for text moments.'}, status=400)
+
+    if cancel_key and cache.get(cancel_key):
+        return JsonResponse({'status': 'cancelled', 'error': 'Upload cancelled.'}, status=499)
 
     # Handle privacy settings
     privacy_type = request.POST.get('privacy_type', '').strip()
@@ -2382,18 +2923,108 @@ def upload_moment(request):
     elif privacy_type in (Moment.PRIVACY_EXCLUDE, Moment.PRIVACY_ONLY):
         privacy_users = list(user_setting.custom_users.all())
 
-    # Create the moment
-    moment = Moment.objects.create(
-        user=request.user,
-        moment_type=moment_type,
-        caption=caption,
-        text_content=text_content,
-        privacy_type=privacy_type,
-        media=uploaded_file,
-        song_file=song_file,
-        spotify_track_id=spotify_track_id,
-        spotify_track_info=spotify_track_info
-    )
+    cloud_name, api_key, api_secret = _get_cloudinary_credentials()
+    if cloud_name and (uploaded_file or song_file):
+        media_size = _get_uploaded_file_size(uploaded_file)
+        song_size = _get_uploaded_file_size(song_file)
+        combined_total = media_size + song_size
+        uploaded_assets = []
+        cloud_media_public_id = None
+        cloud_song_public_id = None
+
+        _set_moment_progress(progress_key, stage='cloud', sent=0, total=combined_total)
+        try:
+            if uploaded_file:
+                m_ext = (media_meta or {}).get('extension') or 'bin'
+                is_video = ((media_meta or {}).get('category') == 'video') or (moment_type == Moment.MOMENT_TYPE_VIDEO)
+                m_rtype = 'video' if is_video else 'image'
+                m_rel_path = (
+                    f"moments/videos/clip_{uuid.uuid4().hex[:16]}.{m_ext}"
+                    if is_video
+                    else f"moments/images/img_{uuid.uuid4().hex[:16]}.{m_ext}"
+                )
+                cloud_media_public_id, used_m_rtype = _stream_file_to_cloudinary(
+                    uploaded_file,
+                    rel_path=m_rel_path,
+                    content_type=(media_meta or {}).get('mime_type'),
+                    filename=(media_meta or {}).get('safe_filename') or getattr(uploaded_file, 'name', 'media.bin'),
+                    resource_type=m_rtype,
+                    cloud_name=cloud_name,
+                    api_key=api_key,
+                    api_secret=api_secret,
+                    progress_key=progress_key,
+                    cancel_key=cancel_key,
+                    base_bytes=0,
+                    combined_total=combined_total,
+                )
+                uploaded_assets.append((cloud_media_public_id, used_m_rtype))
+
+            if song_file:
+                s_ext = (song_meta or {}).get('extension') or 'mp3'
+                s_rel_path = f"moments/songs/trk_{uuid.uuid4().hex[:16]}.{s_ext}"
+                cloud_song_public_id, used_s_rtype = _stream_file_to_cloudinary(
+                    song_file,
+                    rel_path=s_rel_path,
+                    content_type=(song_meta or {}).get('mime_type'),
+                    filename=(song_meta or {}).get('safe_filename') or getattr(song_file, 'name', 'song.mp3'),
+                    resource_type='raw',
+                    cloud_name=cloud_name,
+                    api_key=api_key,
+                    api_secret=api_secret,
+                    progress_key=progress_key,
+                    cancel_key=cancel_key,
+                    base_bytes=media_size,
+                    combined_total=combined_total,
+                )
+                uploaded_assets.append((cloud_song_public_id, used_s_rtype))
+
+            _set_moment_progress(progress_key, stage='saving', sent=combined_total, total=combined_total, timeout=30)
+
+            moment = Moment(
+                user=request.user,
+                moment_type=moment_type,
+                caption=caption,
+                text_content=text_content,
+                privacy_type=privacy_type,
+                spotify_track_id=spotify_track_id,
+                spotify_track_info=spotify_track_info,
+            )
+            if cloud_media_public_id:
+                moment.media.name = cloud_media_public_id
+            if cloud_song_public_id:
+                moment.song_file.name = cloud_song_public_id
+            moment.save()
+        except _MomentUploadCancelled:
+            _cleanup_cloudinary_assets(uploaded_assets, cloud_name, api_key, api_secret)
+            if progress_key:
+                cache.delete(progress_key)
+            if cancel_key:
+                cache.delete(cancel_key)
+            return JsonResponse({'status': 'cancelled', 'error': 'Upload cancelled.'}, status=499)
+        except Exception as exc:
+            logger.exception("Moment Cloudinary streaming upload failed: %s", exc)
+            _cleanup_cloudinary_assets(uploaded_assets, cloud_name, api_key, api_secret)
+            if progress_key:
+                cache.delete(progress_key)
+            if cancel_key:
+                cache.delete(cancel_key)
+            return JsonResponse({'status': 'error', 'error': 'Cloud upload failed. Please try again.'}, status=502)
+    else:
+        _set_moment_progress(progress_key, stage='saving', sent=1, total=1, timeout=30)
+        moment = Moment.objects.create(
+            user=request.user,
+            moment_type=moment_type,
+            caption=caption,
+            text_content=text_content,
+            privacy_type=privacy_type,
+            media=uploaded_file,
+            song_file=song_file,
+            spotify_track_id=spotify_track_id,
+            spotify_track_info=spotify_track_info
+        )
+
+    if cancel_key:
+        cache.delete(cancel_key)
 
     if privacy_type in (Moment.PRIVACY_EXCLUDE, Moment.PRIVACY_ONLY) and privacy_users:
         moment.privacy_users.set(privacy_users)
@@ -2408,12 +3039,7 @@ def upload_moment(request):
         except Exception:
             my_avatar = None
 
-    upload_media_url = None
-    if moment.media and hasattr(moment.media, 'name') and moment.media.name:
-        try:
-            upload_media_url = moment.media.url
-        except Exception:
-            upload_media_url = None
+    upload_media_url = resolve_moment_media_url(moment)
 
     moment_data = {
         'id': moment.id,
@@ -2511,6 +3137,143 @@ def delete_moment(request, moment_id):
         pass
 
     return JsonResponse({'status': 'ok'})
+
+
+@login_required
+@require_POST
+@csrf_protect
+def verify_moment_media(request, moment_id):
+    """
+    Verify when a Moment fails to play/load on client whether its Cloudinary asset
+    was deleted by admin/developer. If deleted, persist marker and broadcast real-time.
+    """
+    moment = get_object_or_404(Moment, id=moment_id)
+
+    if request.user.id != moment.user_id:
+        allowed_ids = _get_moment_audience_user_ids(moment)
+        if request.user.id not in allowed_ids:
+            return JsonResponse({'error': 'Not authorized.'}, status=403)
+
+    if moment.moment_type != Moment.MOMENT_TYPE_TEXT and moment.text_content == MOMENT_STORAGE_DELETED_MARKER:
+        kind = 'video' if moment.moment_type == Moment.MOMENT_TYPE_VIDEO else 'image'
+        return JsonResponse({
+            'status': 'ok',
+            'storage_deleted': True,
+            'media_kind': kind,
+            'notice': storage_deleted_notice(kind),
+            'moment_id': moment.id,
+            'user_id': moment.user_id,
+        })
+
+    if moment.media and getattr(moment.media, 'name', None):
+        is_missing = verify_cloudinary_asset_missing(
+            moment.media,
+            message_type='video' if moment.moment_type == Moment.MOMENT_TYPE_VIDEO else 'image',
+        )
+        if is_missing:
+            kind, notice = _mark_moment_storage_deleted(moment)
+            return JsonResponse({
+                'status': 'ok',
+                'storage_deleted': True,
+                'media_kind': kind,
+                'notice': notice,
+                'moment_id': moment.id,
+                'user_id': moment.user_id,
+            })
+
+    return JsonResponse({'status': 'ok', 'storage_deleted': False})
+
+
+@csrf_exempt
+@require_POST
+def cloudinary_webhook(request):
+    """
+    Receive Cloudinary deletion notifications in real time when assets are removed
+    directly from the Cloudinary console by developer/admin, mark affected Moments
+    and chat/group messages, and push WebSocket updates immediately.
+    """
+    raw_body_bytes = request.body or b''
+    try:
+        raw_body = raw_body_bytes.decode('utf-8')
+    except Exception:
+        return JsonResponse({'error': 'Invalid encoding.'}, status=400)
+
+    _, _, api_secret = _get_cloudinary_credentials()
+    if api_secret:
+        sig = request.META.get('HTTP_X_CLD_SIGNATURE', '')
+        ts_raw = request.META.get('HTTP_X_CLD_TIMESTAMP', '')
+        if not sig or not ts_raw:
+            return JsonResponse({'error': 'Missing Cloudinary signature headers.'}, status=403)
+        try:
+            import cloudinary.utils
+            if not cloudinary.utils.verify_notification_signature(raw_body, int(ts_raw), sig, valid_for=7200):
+                return JsonResponse({'error': 'Invalid Cloudinary signature.'}, status=403)
+        except Exception:
+            return JsonResponse({'error': 'Signature verification failed.'}, status=403)
+
+    try:
+        payload = json.loads(raw_body or '{}')
+    except Exception:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    notif_type = (payload.get('notification_type') or '').lower()
+    if notif_type and notif_type != 'delete':
+        return JsonResponse({'status': 'ignored', 'notification_type': notif_type})
+
+    deleted_pids = []
+    resources = payload.get('resources')
+    if isinstance(resources, list):
+        for item in resources:
+            if isinstance(item, dict) and item.get('public_id'):
+                deleted_pids.append(item['public_id'])
+    if payload.get('public_id'):
+        deleted_pids.append(payload['public_id'])
+    if isinstance(payload.get('public_ids'), list):
+        for pid in payload['public_ids']:
+            if pid:
+                deleted_pids.append(pid)
+
+    if not deleted_pids:
+        return JsonResponse({'status': 'ok', 'matched': 0})
+
+    variants = []
+    for pid in deleted_pids:
+        for v in cloudinary_public_id_variants(pid):
+            if v not in variants:
+                variants.append(v)
+
+    if not variants:
+        return JsonResponse({'status': 'ok', 'matched': 0})
+
+    q_moment_media = Q()
+    q_moment_song = Q()
+    q_msg_file = Q()
+    for v in variants:
+        q_moment_media |= Q(media=v) | Q(media__startswith=f'{v}.')
+        q_moment_song |= Q(song_file=v) | Q(song_file__startswith=f'{v}.')
+        q_msg_file |= Q(file=v) | Q(file__startswith=f'{v}.')
+
+    matched_count = 0
+
+    for moment in Moment.objects.filter(q_moment_media).select_related('user__profile'):
+        _mark_moment_storage_deleted(moment)
+        matched_count += 1
+
+    for moment in Moment.objects.filter(q_moment_song):
+        if moment.song_file:
+            moment.song_file = None
+            moment.save(update_fields=['song_file'])
+            matched_count += 1
+
+    for msg in Message.objects.filter(q_msg_file):
+        _mark_message_storage_deleted(msg, is_group=False)
+        matched_count += 1
+
+    for gmsg in GroupMessage.objects.filter(q_msg_file).select_related('group'):
+        _mark_message_storage_deleted(gmsg, is_group=True)
+        matched_count += 1
+
+    return JsonResponse({'status': 'ok', 'matched': matched_count})
 
 
 @login_required
@@ -3412,11 +4175,23 @@ def group_message_history(request, group_id):
                 'live_ended_at': msg.live_ended_at.isoformat() if msg.live_ended_at else None,
             } if msg.message_type == 'location' else None,
         }
-        if msg.file and not is_deleted and not (is_vo and is_vo_opened):
+        entry['storage_deleted'] = (msg.mime_type == STORAGE_DELETED_MIME)
+        entry['storage_deleted_message'] = (
+            (msg.message or storage_deleted_notice(detect_media_kind(msg.message_type, '', msg.original_filename or msg.file_name or '')))
+            if msg.mime_type == STORAGE_DELETED_MIME else ''
+        )
+        entry['media_kind'] = detect_media_kind(
+            msg.message_type,
+            '' if msg.mime_type == STORAGE_DELETED_MIME else msg.mime_type,
+            msg.original_filename or msg.file_name or '',
+        )
+        if msg.file and not is_deleted and msg.mime_type != STORAGE_DELETED_MIME and not (is_vo and is_vo_opened):
             entry['has_file'] = True
             entry['file_id'] = msg.id
             entry['original_filename'] = msg.original_filename or msg.file_name or ''
             entry['mime_type'] = msg.mime_type
+        elif msg.mime_type == STORAGE_DELETED_MIME:
+            entry['original_filename'] = msg.original_filename or msg.file_name or ''
         result.append(entry)
 
     return JsonResponse({
@@ -4751,15 +5526,16 @@ def batch_storage_delete(request):
                     continue
 
                 if msg.file:
-                    try:
-                        if hasattr(msg.file, 'path') and os.path.isfile(msg.file.path):
-                            os.remove(msg.file.path)
-                        msg.file.delete(save=False)
-                    except Exception:
-                        pass
+                    delete_media_from_storage(
+                        msg.file,
+                        mime_type=getattr(msg, 'mime_type', '') or '',
+                        message_type=getattr(msg, 'message_type', '') or '',
+                        fallback_name=getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
+                    )
                     msg.file = None
                     msg.file_name = ''
                     msg.original_filename = ''
+                    msg.mime_type = ''
 
                 msg.message = 'This message has been deleted.'
                 msg.message_type = 'text'
@@ -4814,15 +5590,16 @@ def batch_storage_delete(request):
 
             if removal_scope == 'all' and msg.sender == request.user:
                 if msg.file:
-                    try:
-                        if hasattr(msg.file, 'path') and os.path.isfile(msg.file.path):
-                            os.remove(msg.file.path)
-                        msg.file.delete(save=False)
-                    except Exception:
-                        pass
+                    delete_media_from_storage(
+                        msg.file,
+                        mime_type=getattr(msg, 'mime_type', '') or '',
+                        message_type=getattr(msg, 'message_type', '') or '',
+                        fallback_name=getattr(msg, 'original_filename', '') or getattr(msg, 'file_name', '') or '',
+                    )
                     msg.file = None
                     msg.file_name = ''
                     msg.original_filename = ''
+                    msg.mime_type = ''
 
                 msg.is_deleted_for_all = True
                 msg.message = 'This message has been deleted.'
