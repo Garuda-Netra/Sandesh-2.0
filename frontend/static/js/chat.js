@@ -570,6 +570,13 @@ SDH.Chat = (() => {
       case 'group_invite': handleGroupInvite(data); break;
       case 'group_deleted': handleGroupDeleted(data); break;
       case 'group_member_update': handleGroupMemberUpdate(data); break;
+      case 'group_key_requested':
+        window.SDH?.E2E?.handleGroupKeyRequest?.(data.group_id);
+        break;
+      case 'group_key_updated':
+        window.SDH?.E2E?.notifyGroupKeyUpdated?.(data.group_id);
+        refreshEncryptedGroupMessages(data.group_id);
+        break;
       case 'user_blocked': handleUserBlocked(data); break;
       case 'user_unblocked': handleUserUnblocked(data); break;
       case 'user_settings_updated': handleUserSettingsUpdated(data); break;
@@ -786,7 +793,8 @@ SDH.Chat = (() => {
 
   function _onWsClose(event) {
     _setHeaderStatus('Disconnected', 'disconnected');
-    if (event.code === 4001) showToast('Session expired. Please log in again.', 'error');
+    if (event.code === 4001 || event.code === 4003) showToast('Session expired or revoked. Please log in again.', 'error');
+    else if (event.code === 4002) showToast('Account deactivated or restricted.', 'error');
     else if (event.code === 4004) showToast('User not found.', 'error');
   }
 
@@ -1307,6 +1315,8 @@ SDH.Chat = (() => {
   // ═════════════════════════════════════════════════════════════════════
   async function handleIncomingMessage(data) {
     const isFromMe = data.sender === window.SDH_DATA.currentUser;
+    const rawCipherText = (data.is_encrypted && data.encryption_iv && data.message) ? data.message : null;
+    const rawEncIv = (data.is_encrypted && data.encryption_iv) ? data.encryption_iv : null;
 
     // Decrypt incoming message content if E2E encrypted
     if (data.is_encrypted && data.encryption_iv && data.message && window.SDH?.E2E) {
@@ -1475,6 +1485,9 @@ SDH.Chat = (() => {
       isStarred: Boolean(data.is_starred),
       isEdited: Boolean(data.is_edited),
       editedAt: data.edited_at,
+      encryptedCiphertext: (isGroupMsg && rawCipherText && displayContent && displayContent.startsWith('🔒 [Encrypted group message')) ? rawCipherText : null,
+      encryptedIv: (isGroupMsg && rawEncIv && displayContent && displayContent.startsWith('🔒 [Encrypted group message')) ? rawEncIv : null,
+      encryptedGroupId: (isGroupMsg && data.group_id && displayContent && displayContent.startsWith('🔒 [Encrypted group message')) ? data.group_id : null,
     });
     scrollToBottom();
 
@@ -1517,6 +1530,9 @@ SDH.Chat = (() => {
     if (data.action === 'joined') {
       if (data.username && data.username !== window.SDH_DATA?.currentUser) {
         showToast(`${data.username} joined ${data.group_name || 'the group'}!`, 'info');
+      }
+      if (data.group_id && window.SDH?.E2E?.handleGroupKeyRequest) {
+        window.SDH.E2E.handleGroupKeyRequest(data.group_id).catch(() => {});
       }
       _refreshSidebar();
     } else if (data.action === 'removed') {
@@ -2856,7 +2872,8 @@ SDH.Chat = (() => {
       isDelivered = false, isRead = false, repliedMoment = null,
       isViewOnce = false, viewOnceOpened = false, isStarred = false,
       storageDeleted = false, storageDeletedMessage = '', mediaKind = '',
-      location = null, isEdited = false, editedAt = null
+      location = null, isEdited = false, editedAt = null,
+      encryptedCiphertext = null, encryptedIv = null, encryptedGroupId = null
     } = opts;
 
     // ── Date separator ───────────────────────────────────────────────────
@@ -3037,6 +3054,11 @@ SDH.Chat = (() => {
     bubble.dataset.isStarred = isStarred ? '1' : '0';
     if (timestamp) bubble.dataset.timestamp = String(timestamp);
     if (content) bubble.dataset.rawText = String(content);
+    if (encryptedCiphertext && encryptedIv && encryptedGroupId) {
+      bubble.dataset.encCipher = String(encryptedCiphertext);
+      bubble.dataset.encIv = String(encryptedIv);
+      bubble.dataset.encGroupId = String(encryptedGroupId);
+    }
     bubble.className = `flex ${isFromMe ? 'justify-end' : 'justify-start'} items-center gap-1.5 px-1 mb-1.5 animate-msg-appear group/msg min-w-0 max-w-full`;
     bubble.innerHTML = `
         ${isFromMe ? menuHtml : ''}
@@ -3068,6 +3090,26 @@ SDH.Chat = (() => {
       <circle cx="12" cy="12" r="9.5" stroke-width="2" fill="currentColor" fill-opacity="${fillOp}" ${dash} />
       <path d="M10.8 10.5 L13.2 8 V16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
     </svg>`;
+  }
+
+  function _linkifyHtml(html) {
+    if (!html) return '';
+    const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"']+|[a-zA-Z0-9][-a-zA-Z0-9]*\.(?:com|org|net|edu|gov|io|co|in|ai|me|app|dev|link|info)(?:\/[^\s<>"']*)?/gi;
+    return html.replace(urlPattern, (match) => {
+      const cleanUrl = match.replace(/[.,!?:;)"']+$/, '');
+      const trailing = match.slice(cleanUrl.length);
+      const href = cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://')
+        ? cleanUrl
+        : `https://${cleanUrl}`;
+      return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="sdh-chat-link underline underline-offset-2 break-all transition-colors" onclick="event.stopPropagation()">${cleanUrl}</a>${trailing}`;
+    });
+  }
+
+  function _formatTextMessageHtml(text) {
+    let formatted = window.SDH?.Mentions?.format
+      ? window.SDH.Mentions.format(text || '')
+      : escapeHtml(text || '');
+    return _linkifyHtml(formatted);
   }
 
   function _buildMessageContent({ messageType, content, originalFilename, mimeType,
@@ -3157,25 +3199,8 @@ SDH.Chat = (() => {
         `;
     }
 
-    function _linkifyHtml(html) {
-      if (!html) return '';
-      const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"']+|[a-zA-Z0-9][-a-zA-Z0-9]*\.(?:com|org|net|edu|gov|io|co|in|ai|me|app|dev|link|info)(?:\/[^\s<>"']*)?/gi;
-      return html.replace(urlPattern, (match) => {
-        const cleanUrl = match.replace(/[.,!?:;)"']+$/, '');
-        const trailing = match.slice(cleanUrl.length);
-        const href = cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://')
-          ? cleanUrl
-          : `https://${cleanUrl}`;
-        return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="sdh-chat-link underline underline-offset-2 break-all transition-colors" onclick="event.stopPropagation()">${cleanUrl}</a>${trailing}`;
-      });
-    }
-
     if (messageType === 'text') {
-      let formatted = window.SDH?.Mentions?.format
-        ? window.SDH.Mentions.format(content || '')
-        : escapeHtml(content || '');
-      formatted = _linkifyHtml(formatted);
-      return `<p class="msg-text text-sm leading-relaxed break-words whitespace-pre-wrap">${formatted}</p>`;
+      return `<p class="msg-text text-sm leading-relaxed break-words whitespace-pre-wrap">${_formatTextMessageHtml(content)}</p>`;
     }
 
     if (messageType === 'image') {
@@ -7816,10 +7841,13 @@ SDH.Chat = (() => {
           continue;
         }
 
+        const rawCipherText = (effectiveType === 'text' && !msg.storage_deleted && msg.is_encrypted && msg.encryption_iv) ? (msg.message || '') : null;
+        const rawEncIv = (effectiveType === 'text' && !msg.storage_deleted && msg.is_encrypted && msg.encryption_iv) ? msg.encryption_iv : null;
         let content = (effectiveType === 'text' || effectiveType === 'location' || msg.storage_deleted) ? (msg.message || '') : null;
         if (effectiveType === 'text' && !msg.storage_deleted && msg.is_encrypted && msg.encryption_iv && window.SDH?.E2E) {
           content = await window.SDH.E2E.decryptGroupMessage(msg.message, msg.encryption_iv, groupId);
         }
+        const needsKeySync = Boolean(rawCipherText && rawEncIv && content && content.startsWith('🔒 [Encrypted group message'));
         renderedIds.add(String(msg.id));
         appendMessage({
           sender: msg.sender,
@@ -7843,12 +7871,43 @@ SDH.Chat = (() => {
           isStarred: Boolean(msg.is_starred),
           isEdited: Boolean(msg.is_edited),
           editedAt: msg.edited_at,
+          encryptedCiphertext: needsKeySync ? rawCipherText : null,
+          encryptedIv: needsKeySync ? rawEncIv : null,
+          encryptedGroupId: needsKeySync ? groupId : null,
         }, fragment);
       }
       if (container) container.appendChild(fragment);
       scrollToBottom(true);
     } catch (err) {
       showToast('Failed to load group history.', 'error');
+    }
+  }
+
+  async function refreshEncryptedGroupMessages(groupId) {
+    if (!groupId || !window.SDH?.E2E?.decryptGroupMessage) return;
+    if (activeUser !== `group_${groupId}`) return;
+
+    const gid = String(groupId);
+    const pendingBubbles = document.querySelectorAll(`[data-enc-group-id="${gid}"][data-enc-cipher][data-enc-iv]`);
+    if (!pendingBubbles.length) return;
+
+    for (const bubble of pendingBubbles) {
+      const cipher = bubble.dataset.encCipher;
+      const iv = bubble.dataset.encIv;
+      if (!cipher || !iv) continue;
+      try {
+        const plain = await window.SDH.E2E.decryptGroupMessage(cipher, iv, gid);
+        if (plain && !plain.startsWith('🔒 [Encrypted group message')) {
+          bubble.dataset.rawText = plain;
+          delete bubble.dataset.encCipher;
+          delete bubble.dataset.encIv;
+          delete bubble.dataset.encGroupId;
+          const textEl = bubble.querySelector('.msg-text');
+          if (textEl) {
+            textEl.innerHTML = _formatTextMessageHtml(plain);
+          }
+        }
+      } catch (_) { }
     }
   }
 

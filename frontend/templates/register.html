@@ -316,7 +316,14 @@
     async function syncWithDjango() {
       showAuthOverlay('Authenticating with Google', 'Securing your session and creating your Sandesh account...', 'Synchronizing account...');
 
-      const idToken = await window.Clerk.session.getToken();
+      let idToken = null;
+      try {
+        idToken = await window.Clerk.session.getToken();
+      } catch (tokenErr) {
+        console.error('[Sandesh] syncWithDjango: failed to retrieve Clerk token:', tokenErr);
+        hideAuthOverlay();
+        return false;
+      }
 
       if (!idToken) {
         console.error('[Sandesh] syncWithDjango: Clerk returned a null token.');
@@ -360,22 +367,35 @@
       return new Promise(() => { });
     }
 
-    // ── Wait for Clerk JS to be ready ───────────────────────────
+    // ── Wait for Clerk JS & UI bundle to be ready ────────────────
     function waitForClerk() {
       return new Promise((resolve) => {
-        if (window.Clerk) { resolve(window.Clerk); return; }
+        const isReady = () => Boolean(window.Clerk && window.__internal_ClerkUICtor);
+        if (isReady()) { resolve(window.Clerk); return; }
+        const start = Date.now();
         const iv = setInterval(() => {
-          if (window.Clerk) { clearInterval(iv); resolve(window.Clerk); }
+          if (isReady() || (window.Clerk && Date.now() - start > 3000)) {
+            clearInterval(iv);
+            resolve(window.Clerk || null);
+          }
         }, 100);
         // give up after 10s
-        setTimeout(() => { clearInterval(iv); resolve(null); }, 10000);
+        setTimeout(() => { clearInterval(iv); resolve(window.Clerk || null); }, 10000);
       });
     }
 
     const Clerk = await waitForClerk();
 
     if (Clerk) {
-      await Clerk.load();
+      try {
+        const loadOpts = window.__internal_ClerkUICtor
+          ? { ui: { ClerkUI: window.__internal_ClerkUICtor } }
+          : undefined;
+        await Clerk.load(loadOpts);
+      } catch (loadErr) {
+        console.error('[Sandesh] Clerk.load error:', loadErr);
+        hideAuthOverlay();
+      }
 
       // If a Clerk session exists on page load:
       if (Clerk.session) {
@@ -440,16 +460,13 @@
       `;
 
       try {
-        // Pass explicit redirect URL so Clerk returns to login page for both sign-in & first-time sign-up
+        // Pass explicit Core 3 redirect URLs so Clerk returns to login page for both sign-in & sign-up
         const loginRedirect = window.location.origin + '{% url "users:login" %}';
         Clerk.openSignIn({
           fallbackRedirectUrl: loginRedirect,
           forceRedirectUrl: loginRedirect,
           signUpFallbackRedirectUrl: loginRedirect,
           signUpForceRedirectUrl: loginRedirect,
-          afterSignInUrl: loginRedirect,
-          afterSignUpUrl: loginRedirect,
-          redirectUrl: loginRedirect,
         });
 
         // Responsive polling (150ms) for snappy feedback when session is authenticated
@@ -459,7 +476,12 @@
             sessionStorage.removeItem('clerk_signing_in');
             showAuthOverlay('Authenticating with Google', 'Securing your session and creating your Sandesh account...', 'Verifying credentials...');
             try {
-              await syncWithDjango();
+              const synced = await syncWithDjango();
+              if (synced === false) {
+                btn.disabled = false;
+                btn.classList.remove('opacity-75', 'cursor-wait');
+                btn.innerHTML = originalBtnHTML;
+              }
             } catch (err) {
               console.error('[Sandesh] Django sync error:', err);
               hideAuthOverlay();

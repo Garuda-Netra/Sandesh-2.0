@@ -45,7 +45,7 @@ SDH.WS = (() => {
   const BASE_DELAY      = 2_000;    // ms – base for exponential back-off
 
   // Close codes that mean "don't try again"
-  const NO_RECONNECT_CODES = new Set([1000, 4001, 4003, 4004]);
+  const NO_RECONNECT_CODES = new Set([1000, 4001, 4002, 4003, 4004]);
 
 
   // ═══════════════════════════════════════════════════════════════

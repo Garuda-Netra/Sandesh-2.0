@@ -85,6 +85,7 @@ urlpatterns = [
     path('api/groups/<int:group_id>/e2e-member-keys/', views.e2e_get_group_member_keys, name='e2e_get_group_member_keys'),
     path('api/groups/<int:group_id>/e2e-key/', views.e2e_group_key, name='e2e_group_key'),
     path('api/groups/<int:group_id>/e2e-keys/', views.e2e_group_key, name='e2e_save_group_keys'),
+    path('api/groups/<int:group_id>/e2e-request-key/', views.e2e_request_group_key, name='e2e_request_group_key'),
 
     # ── All Files & Media, Storage Management & Starred Messages ──
     path('api/chat-media/', views.chat_media_api, name='chat_media_api'),

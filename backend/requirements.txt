@@ -79,6 +79,8 @@ requests==2.34.2
 service-identity==24.2.0
 six==1.17.0
 sqlparse==0.5.5
+standardwebhooks==1.4.2
+svix==2.11.2
 tqdm==4.68.2
 Twisted==26.4.0
 txaio==25.12.2

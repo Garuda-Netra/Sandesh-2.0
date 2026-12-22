@@ -6,11 +6,12 @@ Friend requests, blocking, unblocking.
 """
 
 import json
+import logging
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login, logout, alogout
 from django.contrib.auth.models import User
 from django.contrib.auth.decorators import login_required
-from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.csrf import csrf_protect, csrf_exempt
 from django.views.decorators.http import require_POST, require_GET, require_http_methods
 from django.http import JsonResponse, HttpResponse, FileResponse
 from django.contrib import messages
@@ -23,6 +24,29 @@ from asgiref.sync import sync_to_async
 
 from .forms import SDHRegistrationForm, SDHLoginForm, ProfileUpdateForm
 from .models import UserProfile, FriendRequest, Friendship, UserSettings
+from .clerk_auth import (
+    ClerkAccountRestrictedError,
+    ClerkAuthError,
+    ClerkServiceUnavailableError,
+    ClerkSessionRevokedError,
+    bind_clerk_session,
+    bind_native_django_session,
+    fetch_clerk_session,
+    fetch_clerk_user,
+    invalidate_all_clerk_sessions_for_user,
+    invalidate_clerk_session,
+    invalidate_django_session_keys,
+    is_clerk_session_revoked_locally,
+    is_clerk_user_data_restricted,
+    is_valid_clerk_issuer,
+    process_clerk_webhook_event,
+    resolve_or_create_django_user_for_clerk,
+    sync_profile_lock_state_from_user_data,
+    verify_clerk_jwt,
+    verify_clerk_webhook_request,
+)
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -51,6 +75,7 @@ def register_view(request):
         if form.is_valid():
             user = form.save()
             login(request, user, backend='users.backends.EmailPhoneUsernameBackend')
+            bind_native_django_session(request, user)
             return redirect('messaging:chat')
     else:
         form = SDHRegistrationForm()
@@ -80,9 +105,11 @@ def login_view(request):
                     return render(request, 'login.html', {'form': form})
                 # Verified owner within 30-day grace period!
                 login(request, user)
+                bind_native_django_session(request, user)
                 return redirect('users:reactivate_account')
 
             login(request, user)
+            bind_native_django_session(request, user)
             return redirect('messaging:chat')
     else:
         form = SDHLoginForm()
@@ -93,199 +120,97 @@ def login_view(request):
 # ---------------------------------------------------------------------------
 def _is_valid_clerk_issuer(issuer: str) -> bool:
     """Validate that the token issuer domain is an authorized Clerk instance to prevent SSRF and forgery."""
-    if not issuer or not isinstance(issuer, str):
-        return False
-    from urllib.parse import urlparse
-    import base64
-    parsed = urlparse(issuer)
-    if parsed.scheme != 'https' or not parsed.hostname:
-        return False
-    host = parsed.hostname.lower()
-
-    # 1. Official Clerk domains
-    if host.endswith('.clerk.accounts.dev') or host.endswith('.clerk.com') or host == 'clerk.accounts.dev':
-        return True
-
-    # 2. Configured custom issuer
-    clerk_issuer = getattr(settings, 'CLERK_ISSUER', '')
-    if clerk_issuer:
-        expected = urlparse(clerk_issuer).hostname or clerk_issuer
-        if host == expected.lower():
-            return True
-
-    # 3. Derive instance host from CLERK_PUBLISHABLE_KEY
-    clerk_pk = getattr(settings, 'CLERK_PUBLISHABLE_KEY', '')
-    if clerk_pk and ('_' in clerk_pk):
-        parts = clerk_pk.split('_')
-        if len(parts) >= 3:
-            raw_b64 = parts[2]
-            pad = len(raw_b64) % 4
-            if pad:
-                raw_b64 += '=' * (4 - pad)
-            try:
-                decoded_host = base64.b64decode(raw_b64).decode('utf-8').rstrip('$').lower()
-                if host == decoded_host:
-                    return True
-            except Exception:
-                pass
-
-    return False
+    return is_valid_clerk_issuer(issuer)
 
 
 # ---------------------------------------------------------------------------
-# Clerk Authentication API
+# Clerk Authentication API & Webhook
 # ---------------------------------------------------------------------------
 @csrf_protect
 @require_POST
 def clerk_login_view(request):
     """
     Endpoint for Clerk token verification and user login/registration.
-    Accepts: POST {"token": "<token>"}
-    Returns: redirect to chat on success, redirect to login on error.
+    Accepts: POST {"token": "<token>"} or form POST with token.
+    Binds verified clerk_user_id and clerk_session_id, enforces lockout/ban/revocation
+    status, and preserves 30-day account recovery without touching native Django accounts.
     """
+    is_json = request.content_type == 'application/json'
     try:
-        # ── 0. Extract token from request ───────────────────────────
-        if request.content_type == 'application/json':
-            body = json.loads(request.body)
+        if is_json:
+            try:
+                body = json.loads(request.body or b'{}')
+            except ValueError as exc:
+                raise ClerkAuthError('Invalid JSON request body.') from exc
+            if not isinstance(body, dict):
+                raise ClerkAuthError('Invalid JSON request payload.')
             token = body.get('token')
         else:
             token = request.POST.get('token')
 
         if not token:
-            raise ValueError('token is required')
+            raise ClerkAuthError('token is required')
 
-        clerk_secret = getattr(settings, 'CLERK_SECRET_KEY', None)
-        if not clerk_secret:
-            raise ValueError('Server is missing Clerk Secret Key')
+        decoded_token = verify_clerk_jwt(token)
+        clerk_user_id = decoded_token['sub']
+        clerk_session_id = decoded_token['sid']
 
-        import jwt
-        from jwt import PyJWKClient
-        import requests as http_requests
+        if is_clerk_session_revoked_locally(clerk_session_id):
+            raise ClerkSessionRevokedError('This session has been revoked. Please sign in again.')
 
-        # ── 1. Decode token WITHOUT verification to read claims ─────
-        unverified_claims = jwt.decode(
-            token,
-            options={
-                "verify_signature": False,
-                "verify_exp": False,
-                "verify_nbf": False,
-                "verify_iat": False,
-                "verify_aud": False,
-            }
-        )
-        issuer = unverified_claims.get("iss")
-        if not issuer:
-            raise ValueError('Token missing issuer (iss)')
-
-        # SSRF & forgery guard: verify issuer is an authorized Clerk instance
-        if not _is_valid_clerk_issuer(issuer):
-            raise ValueError('Untrusted or invalid token issuer')
-
-        clerk_user_id = unverified_claims.get("sub")
-
-        # ── 2. Verify token signature with JWKS ────────────────────
-        jwks_url = f"{issuer.rstrip('/')}/.well-known/jwks.json"
-        jwks_client = PyJWKClient(jwks_url)
-        signing_key = jwks_client.get_signing_key_from_jwt(token)
-
-        header = jwt.get_unverified_header(token)
-        alg = header.get('alg', 'RS256')
-
-        decoded_token = jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=[alg],
-            options={"verify_aud": False},
-            leeway=120,  # Allow 120 seconds for clock skew
-        )
-
-        clerk_user_id = decoded_token.get("sub")
-        if not clerk_user_id:
-            raise ValueError('Token missing subject (sub)')
-
-        # ── 3. Fetch user details from Clerk API ───────────────────
-        api_headers = {
-            "Authorization": f"Bearer {clerk_secret}",
-            "Content-Type": "application/json",
-        }
-        api_url = f"https://api.clerk.com/v1/users/{clerk_user_id}"
-        resp = http_requests.get(api_url, headers=api_headers, timeout=10)
-
-        if resp.status_code != 200:
-            raise ValueError(f'Failed to fetch user details from Clerk (HTTP {resp.status_code})')
-
-        user_data = resp.json()
-
-        # ── 4. Extract primary email ───────────────────────────────
-        email = None
-        primary_email_id = user_data.get('primary_email_address_id')
-        for e in user_data.get('email_addresses', []):
-            if e['id'] == primary_email_id:
-                email = e['email_address']
-                break
-
-        if not email and user_data.get('email_addresses'):
-            email = user_data['email_addresses'][0]['email_address']
-
-        if not email:
-            raise ValueError('Clerk account does not have an email.')
-
-        # ── 5. Find or create Django user ──────────────────────────
-        user = User.objects.filter(email=email).first()
-
-        if not user:
-            clerk_username = user_data.get('username')
-            if clerk_username:
-                base_username = clerk_username
-            else:
-                base_username = email.split('@')[0]
-                
-            final_username = base_username
-            counter = 1
-            while User.objects.filter(username=final_username).exists():
-                final_username = f"{base_username}{counter}"
-                counter += 1
-
-            first_name = user_data.get('first_name') or ''
-            last_name = user_data.get('last_name') or ''
-            user = User.objects.create(
-                username=final_username,
-                email=email,
-                first_name=first_name,
-                last_name=last_name,
+        user_data = fetch_clerk_user(clerk_user_id)
+        restricted, restrict_reason = is_clerk_user_data_restricted(user_data)
+        if restricted:
+            linked_profile = (
+                UserProfile.objects
+                .select_related('user')
+                .filter(clerk_user_id=clerk_user_id)
+                .first()
             )
-            user.set_unusable_password()
-            user.save()
-        else:
-            updated_fields = []
-            if not user.first_name and user_data.get('first_name'):
-                user.first_name = user_data.get('first_name')
-                updated_fields.append('first_name')
-            if not user.last_name and user_data.get('last_name'):
-                user.last_name = user_data.get('last_name')
-                updated_fields.append('last_name')
-            if updated_fields:
-                user.save(update_fields=updated_fields)
+            if linked_profile:
+                sync_profile_lock_state_from_user_data(linked_profile, user_data)
+                invalidate_all_clerk_sessions_for_user(
+                    linked_profile.user,
+                    reason='clerk_login_restricted',
+                )
+            raise ClerkAccountRestrictedError(restrict_reason or 'This account is restricted.')
 
-        # Update profile if needed
-        profile, _ = UserProfile.objects.get_or_create(user=user)
+        session_data = fetch_clerk_session(clerk_session_id)
+        if session_data.get('user_id') != clerk_user_id or session_data.get('status') != 'active':
+            invalidate_clerk_session(
+                clerk_session_id,
+                clerk_user_id=clerk_user_id,
+                reason=session_data.get('status') or 'inactive',
+            )
+            raise ClerkSessionRevokedError('Your Clerk session is no longer active. Please sign in again.')
+
+        user, profile = resolve_or_create_django_user_for_clerk(clerk_user_id, user_data)
+
+        if profile.is_clerk_restricted:
+            invalidate_all_clerk_sessions_for_user(user, reason='clerk_profile_restricted')
+            raise ClerkAccountRestrictedError('Your Clerk account is currently restricted.')
+
+        if not user.is_active:
+            raise ClerkAccountRestrictedError('This account has been disabled.')
 
         if not profile.is_active_account:
             if profile.is_deletion_expired:
-                raise ValueError('This account has exceeded the 30-day grace period and has been permanently deleted.')
+                raise ClerkAccountRestrictedError(
+                    'This account has exceeded the 30-day grace period and has been permanently deleted.'
+                )
             login(request, user, backend='django.contrib.auth.backends.ModelBackend')
-            if request.content_type != 'application/json':
+            bind_clerk_session(request, user, clerk_user_id, clerk_session_id)
+            if not is_json:
                 return redirect('users:reactivate_account')
             return JsonResponse({
                 'status': 'pending_reactivation',
                 'redirect_url': reverse('users:reactivate_account'),
             })
 
-        # ── 6. Log in the user ─────────────────────────────────────
         login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+        bind_clerk_session(request, user, clerk_user_id, clerk_session_id)
 
-        # If the request came from our HTML form POST, redirect naturally.
-        if request.content_type != 'application/json':
+        if not is_json:
             return redirect('messaging:chat')
 
         return JsonResponse({
@@ -293,15 +218,73 @@ def clerk_login_view(request):
             'redirect_url': reverse('messaging:chat'),
         })
 
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-
-        if request.content_type != 'application/json':
-            messages.error(request, f"Google sign-in failed: {e}")
+    except (ClerkAccountRestrictedError, ClerkSessionRevokedError) as exc:
+        logger.warning('Blocked Clerk login attempt: %s', str(exc))
+        if not is_json:
+            messages.error(request, str(exc))
             return redirect('users:login')
+        return JsonResponse({'status': 'error', 'error': str(exc)}, status=403)
 
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=400)
+    except ClerkServiceUnavailableError as exc:
+        logger.warning('Clerk login failed due to upstream API unavailability: %s', str(exc))
+        if not is_json:
+            messages.error(request, 'Authentication service is temporarily unavailable. Please try again.')
+            return redirect('users:login')
+        return JsonResponse(
+            {'status': 'error', 'error': 'Authentication service temporarily unavailable.'},
+            status=503,
+        )
+
+    except ClerkAuthError as exc:
+        logger.warning('Clerk login validation error: %s', str(exc))
+        if not is_json:
+            messages.error(request, f'Google sign-in failed: {exc}')
+            return redirect('users:login')
+        return JsonResponse({'status': 'error', 'error': str(exc)}, status=400)
+
+    except Exception as exc:
+        logger.warning('Unexpected error during Clerk login (%s)', type(exc).__name__)
+        if not is_json:
+            messages.error(request, 'Sign-in failed. Please try again.')
+            return redirect('users:login')
+        return JsonResponse({'status': 'error', 'error': 'Authentication failed.'}, status=400)
+
+
+@csrf_exempt
+@require_POST
+def clerk_webhook_view(request):
+    """
+    POST /api/webhooks/clerk/
+    Svix-verified webhook endpoint for Clerk user and session lifecycle events.
+    """
+    signing_secret = (
+        getattr(settings, 'CLERK_WEBHOOK_SIGNING_SECRET', '')
+        or getattr(settings, 'CLERK_WEBHOOK_SECRET', '')
+        or ''
+    ).strip()
+    if not signing_secret:
+        logger.warning('Clerk webhook rejected: signing secret not configured.')
+        return JsonResponse({'error': 'Webhook verification is not configured.'}, status=503)
+
+    svix_id = (request.headers.get('svix-id') or '').strip()
+    try:
+        payload = verify_clerk_webhook_request(request)
+    except ClerkAuthError as exc:
+        err_msg = str(exc)
+        logger.warning('Rejected Clerk webhook (%s): %s', svix_id[:32] or 'no-svix-id', err_msg)
+        status_code = 400 if ('Missing' in err_msg or 'JSON' in err_msg or 'structure' in err_msg) else 401
+        return JsonResponse({'error': err_msg}, status=status_code)
+    except Exception as exc:
+        logger.warning('Rejected Clerk webhook (%s): %s', svix_id[:32] or 'no-svix-id', type(exc).__name__)
+        return JsonResponse({'error': 'Webhook verification failed.'}, status=400)
+
+    try:
+        result = process_clerk_webhook_event(svix_id, payload)
+    except Exception as exc:
+        logger.warning('Failed processing Clerk webhook (%s): %s', svix_id[:32] or 'no-svix-id', type(exc).__name__)
+        return JsonResponse({'error': 'Internal webhook processing error.'}, status=500)
+
+    return JsonResponse(result, status=200)
 
 
 
@@ -1261,9 +1244,16 @@ async def delete_account_view(request):
     
     # Notify active WebSocket connections to force logout
     channel_layer = get_channel_layer()
-    for key in session_keys:
+    if channel_layer:
+        for key in session_keys:
+            await channel_layer.group_send(
+                f"session_{key}",
+                {
+                    "type": "force_logout"
+                }
+            )
         await channel_layer.group_send(
-            f"session_{key}",
+            f"user_control_{user.id}",
             {
                 "type": "force_logout"
             }
@@ -1692,17 +1682,8 @@ def terminate_session_api(request, session_key):
         return JsonResponse({'error': 'Cannot terminate current session via this endpoint'}, status=400)
 
     try:
-        user_session = UserSession.objects.get(session_key=session_key, user=request.user)
-        Session.objects.filter(session_key=session_key).delete()
-        user_session.delete()
-
-        channel_layer = get_channel_layer()
-        async_to_sync(channel_layer.group_send)(
-            f"session_{session_key}",
-            {
-                "type": "force_logout"
-            }
-        )
+        UserSession.objects.get(session_key=session_key, user=request.user)
+        invalidate_django_session_keys([session_key], notify_ws=True)
         return JsonResponse({'success': True})
     except UserSession.DoesNotExist:
         return JsonResponse({'error': 'Session not found'}, status=404)
@@ -1712,18 +1693,14 @@ def terminate_session_api(request, session_key):
 def terminate_other_sessions_api(request):
     """Terminates all sessions except the current one."""
     current_session_key = request.session.session_key
-    other_sessions = UserSession.objects.filter(user=request.user).exclude(session_key=current_session_key)
-    
-    channel_layer = get_channel_layer()
-    for s in other_sessions:
-        Session.objects.filter(session_key=s.session_key).delete()
-        async_to_sync(channel_layer.group_send)(
-            f"session_{s.session_key}",
-            {
-                "type": "force_logout"
-            }
-        )
-        s.delete()
+    other_keys = list(
+        UserSession.objects
+        .filter(user=request.user)
+        .exclude(session_key=current_session_key)
+        .values_list('session_key', flat=True)
+    )
+    if other_keys:
+        invalidate_django_session_keys(other_keys, notify_ws=True)
 
     return JsonResponse({'success': True})
 

@@ -358,6 +358,10 @@ LOGOUT_REDIRECT_URL = '/'
 # ---------------------------------------------------------------------------
 CLERK_PUBLISHABLE_KEY = config('CLERK_PUBLISHABLE_KEY', default='')
 CLERK_SECRET_KEY = config('CLERK_SECRET_KEY', default='')
+CLERK_WEBHOOK_SIGNING_SECRET = config('CLERK_WEBHOOK_SIGNING_SECRET', default='')
+CLERK_ISSUER = config('CLERK_ISSUER', default='')
+CLERK_SESSION_REVALIDATION_SECONDS = config('CLERK_SESSION_REVALIDATION_SECONDS', default=60, cast=int)
+CLERK_API_FAILURE_GRACE_SECONDS = config('CLERK_API_FAILURE_GRACE_SECONDS', default=300, cast=int)
 
 AUTH_USER_MODEL = 'auth.User'
 

@@ -40,6 +40,7 @@ SDH.Moments = (function() {
     // Keep track of viewed moments in localStorage
     let viewedMomentsKey = 'sdh_viewed_moments';
     let viewedMoments = {};
+    const pendingViewRequests = new Set();
 
     // Privacy settings state
     let privacySettings = {
@@ -149,17 +150,46 @@ SDH.Moments = (function() {
         }
     }
 
-    function markViewed(momentId) {
-        viewedMoments[momentId] = true;
+    function _momentSeenKey(moment) {
+        if (!moment || moment.id == null) return '';
+        return moment.timestamp ? `${moment.id}:${moment.timestamp}` : String(moment.id);
+    }
+
+    function markViewed(momentOrId) {
+        const key = typeof momentOrId === 'object' ? _momentSeenKey(momentOrId) : String(momentOrId || '');
+        if (!key) return;
+        viewedMoments[key] = true;
         localStorage.setItem(viewedMomentsKey, JSON.stringify(viewedMoments));
     }
 
     function isSeen(moment) {
-        return !!viewedMoments[moment.id];
+        if (!moment || moment.id == null) return false;
+        const tsKey = _momentSeenKey(moment);
+        return Boolean(viewedMoments[tsKey]);
     }
 
     function isAllSeenForUser(userGroup) {
         return userGroup.moments.every(isSeen);
+    }
+
+    function _syncViewerCountAndListForMoment(moment) {
+        if (!moment || !currentUserId) return;
+        const myUserId = String(window.SDH_DATA?.currentUserId || '');
+        if (String(currentUserId) !== myUserId) return;
+
+        const userGroup = momentsData.find(g => String(g.user_id) === myUserId);
+        const currentMoment = userGroup?.moments?.[currentMomentIndex];
+        if (!currentMoment || String(currentMoment.id) !== String(moment.id)) return;
+
+        const countEl = document.getElementById('mvViewsCount');
+        if (countEl) {
+            const totalViews = _buildMergedViewersList(currentMoment).length;
+            countEl.innerText = totalViews;
+        }
+        const overlay = document.getElementById('mvViewsOverlay');
+        if (overlay && !overlay.classList.contains('hidden')) {
+            _renderViewsList(currentMoment);
+        }
     }
 
     async function fetchMoments() {
@@ -168,30 +198,50 @@ SDH.Moments = (function() {
             if (!res.ok) return;
             const json = await res.json();
             if (json.status === 'ok') {
-                // Merge server data with existing client data to prevent
-                // overwriting a valid media_url with null when the server
-                // hasn't fully synced the file yet (e.g. Cloudinary upload).
+                // Merge server data with existing client data so neither
+                // valid uploaded media URLs nor in-flight WS viewer/reaction updates are lost.
                 const serverData = json.data;
                 serverData.forEach(serverGroup => {
+                    const clientGroup = momentsData.find(
+                        g => String(g.user_id) === String(serverGroup.user_id)
+                    );
                     serverGroup.moments.forEach(sm => {
-                        if (!sm.media_url && !sm.storage_deleted) {
-                            // Check if the client already holds a valid URL
-                            const clientGroup = momentsData.find(
-                                g => g.user_id === serverGroup.user_id
-                            );
-                            if (clientGroup) {
-                                const clientMoment = clientGroup.moments.find(
-                                    cm => cm.id === sm.id
-                                );
-                                if (clientMoment && clientMoment.media_url) {
-                                    sm.media_url = clientMoment.media_url;
+                        const clientMoment = clientGroup?.moments?.find(
+                            cm => String(cm.id) === String(sm.id)
+                        );
+                        if (!sm.media_url && !sm.storage_deleted && clientMoment?.media_url) {
+                            sm.media_url = clientMoment.media_url;
+                        }
+                        if (clientMoment?.viewers?.length) {
+                            const mergedViewers = [...(sm.viewers || [])];
+                            clientMoment.viewers.forEach(cv => {
+                                if (!mergedViewers.some(sv => String(sv.id) === String(cv.id))) {
+                                    mergedViewers.push(cv);
                                 }
-                            }
+                            });
+                            sm.viewers = mergedViewers;
+                        }
+                        if (clientMoment?.reactions?.length) {
+                            const mergedReactions = [...(sm.reactions || [])];
+                            clientMoment.reactions.forEach(cr => {
+                                if (!mergedReactions.some(sr => String(sr.user_id) === String(cr.user_id))) {
+                                    mergedReactions.push(cr);
+                                }
+                            });
+                            sm.reactions = mergedReactions;
                         }
                     });
                 });
                 momentsData = serverData;
                 renderTray();
+
+                if (currentUserId) {
+                    const activeGroup = momentsData.find(g => String(g.user_id) === String(currentUserId));
+                    const activeMoment = activeGroup?.moments?.[currentMomentIndex];
+                    if (activeMoment) {
+                        _syncViewerCountAndListForMoment(activeMoment);
+                    }
+                }
             }
         } catch (e) {
             console.error("Failed to fetch moments", e);
@@ -215,9 +265,9 @@ SDH.Moments = (function() {
             const ringClass = isSeen ? 'moment-ring-seen' : 'moment-ring';
             myStoryHtml = `
                 <div class="flex flex-col items-center gap-1 cursor-pointer w-16 flex-shrink-0 group" onclick="SDH.Moments.openViewer(${myGroup.user_id})">
-                    <div class="relative">
-                        <div class="${ringClass} p-[2px] transition-transform group-hover:scale-105">
-                            <img src="${myAvatar}" class="w-12 h-12 rounded-full border-2 border-divine-card object-cover bg-slate-100 dark:bg-divine-surface" onerror="this.onerror=null; this.src='${getSvgAvatar(window.SDH_DATA?.currentUser || 'You')}';" />
+                    <div class="relative inline-flex items-center justify-center">
+                        <div class="${ringClass} transition-transform group-hover:scale-105">
+                            <img src="${myAvatar}" class="w-12 h-12 rounded-full border-2 border-divine-card object-cover block flex-shrink-0 bg-slate-100 dark:bg-divine-surface" onerror="this.onerror=null; this.src='${getSvgAvatar(window.SDH_DATA?.currentUser || 'You')}';" />
                         </div>
                         <button type="button" onclick="event.stopPropagation(); SDH.Moments.showUploadModal();" title="Add another story" class="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-divine-gold text-black flex items-center justify-center font-bold text-xs shadow-md border-2 border-divine-card hover:scale-110 transition-transform">
                             +
@@ -229,9 +279,9 @@ SDH.Moments = (function() {
         } else {
             myStoryHtml = `
                 <div class="flex flex-col items-center gap-1 cursor-pointer w-16 flex-shrink-0 group" onclick="SDH.Moments.showUploadModal()">
-                    <div class="relative">
-                        <div class="p-[2px] rounded-full border-2 border-dashed border-divine-gold/60 group-hover:border-divine-gold transition-colors">
-                            <img src="${myAvatar}" class="w-12 h-12 rounded-full border-2 border-divine-card object-cover bg-slate-100 dark:bg-divine-surface opacity-85 group-hover:opacity-100 transition-opacity" onerror="this.onerror=null; this.src='${getSvgAvatar(window.SDH_DATA?.currentUser || 'You')}';" />
+                    <div class="relative inline-flex items-center justify-center">
+                        <div class="moment-ring-empty border-2 border-dashed border-divine-gold/60 group-hover:border-divine-gold transition-colors">
+                            <img src="${myAvatar}" class="w-12 h-12 rounded-full border-2 border-divine-card object-cover block flex-shrink-0 bg-slate-100 dark:bg-divine-surface opacity-85 group-hover:opacity-100 transition-opacity" onerror="this.onerror=null; this.src='${getSvgAvatar(window.SDH_DATA?.currentUser || 'You')}';" />
                         </div>
                         <div class="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-divine-gold text-black flex items-center justify-center font-bold text-xs shadow-md border-2 border-divine-card group-hover:scale-110 transition-transform">
                             +
@@ -259,8 +309,8 @@ SDH.Moments = (function() {
 
             friendsHtml += `
                 <div class="flex flex-col items-center gap-1 cursor-pointer w-16 flex-shrink-0 group" onclick="SDH.Moments.openViewer(${userGroup.user_id})">
-                    <div class="${ringClass} p-[2px] transition-transform group-hover:scale-105">
-                        <img src="${avatarUrl}" class="w-12 h-12 rounded-full border-2 border-divine-card object-cover bg-slate-100 dark:bg-divine-surface" onerror="this.onerror=null; this.src='${defaultAvatar}';" />
+                    <div class="${ringClass} transition-transform group-hover:scale-105">
+                        <img src="${avatarUrl}" class="w-12 h-12 rounded-full border-2 border-divine-card object-cover block flex-shrink-0 bg-slate-100 dark:bg-divine-surface" onerror="this.onerror=null; this.src='${defaultAvatar}';" />
                     </div>
                     <span class="text-[10px] text-slate-800 dark:text-white/80 w-full truncate text-center group-hover:text-divine-gold transition-colors">${userGroup.username}</span>
                 </div>
@@ -335,54 +385,39 @@ SDH.Moments = (function() {
     }
 
     function handleMomentViewedEvent(momentId, viewer) {
-        const myUserId = parseInt(window.SDH_DATA.currentUserId);
-        const userGroup = momentsData.find(g => g.user_id === myUserId);
-        if (userGroup) {
-            const moment = userGroup.moments.find(m => m.id === momentId);
-            if (moment) {
-                moment.viewers = moment.viewers || [];
-                if (!moment.viewers.some(v => v.id === viewer.id)) {
-                    moment.viewers.push(viewer);
-                    if (currentUserId === myUserId) {
-                        const currentMoment = userGroup.moments[currentMomentIndex];
-                        if (currentMoment && currentMoment.id === momentId) {
-                            document.getElementById('mvViewsCount').innerText = moment.viewers.length;
-                            const overlay = document.getElementById('mvViewsOverlay');
-                            if (overlay && !overlay.classList.contains('hidden')) {
-                                const list = document.getElementById('mvViewsList');
-                                if (moment.viewers.length === 1) {
-                                    list.innerHTML = '';
-                                }
-                                list.insertAdjacentHTML('beforeend', `
-                                    <div class="flex items-center gap-3 p-2 hover:bg-white/5 rounded-xl cursor-default transition-colors">
-                                        <img src="${viewer.avatar}" class="w-10 h-10 rounded-full border border-white/10 object-cover" />
-                                        <span class="text-sm font-semibold text-white/90">${viewer.username}</span>
-                                    </div>
-                                `);
-                            }
-                        }
-                    }
-                    renderTray();
-                }
-            }
+        if (!viewer || viewer.id == null) return;
+        const myUserId = String(window.SDH_DATA?.currentUserId || '');
+        const userGroup = momentsData.find(g => String(g.user_id) === myUserId);
+        if (!userGroup) return;
+
+        const moment = userGroup.moments.find(m => String(m.id) === String(momentId));
+        if (!moment) return;
+
+        moment.viewers = moment.viewers || [];
+        if (!moment.viewers.some(v => String(v.id) === String(viewer.id))) {
+            moment.viewers.push(viewer);
+            _syncViewerCountAndListForMoment(moment);
+            renderTray();
         }
     }
 
     function handleMomentReactedEvent(momentId, reaction) {
-        const myUserId = parseInt(window.SDH_DATA.currentUserId);
-        const userGroup = momentsData.find(g => g.user_id === myUserId);
+        if (!reaction || reaction.user_id == null) return;
+        const myUserId = String(window.SDH_DATA?.currentUserId || '');
+        const userGroup = momentsData.find(g => String(g.user_id) === myUserId);
         if (userGroup) {
-            const moment = userGroup.moments.find(m => m.id === momentId);
+            const moment = userGroup.moments.find(m => String(m.id) === String(momentId));
             if (moment) {
                 moment.reactions = moment.reactions || [];
                 // Update or add reaction
-                moment.reactions = moment.reactions.filter(r => r.user_id != reaction.user_id);
+                moment.reactions = moment.reactions.filter(r => String(r.user_id) !== String(reaction.user_id));
                 moment.reactions.push(reaction);
+                _syncViewerCountAndListForMoment(moment);
                 
                 // If we are currently watching this moment, show the reaction floating up!
-                if (currentUserId === myUserId) {
+                if (String(currentUserId) === myUserId) {
                     const currentMoment = userGroup.moments[currentMomentIndex];
-                    if (currentMoment && currentMoment.id === momentId) {
+                    if (currentMoment && String(currentMoment.id) === String(momentId)) {
                         // Float the emoji (Instagram Live style)
                         const floater = document.createElement('div');
                         floater.innerText = reaction.emoji;
@@ -392,12 +427,6 @@ SDH.Moments = (function() {
                         floater.style.left = `${randomX}%`;
                         document.body.appendChild(floater);
                         setTimeout(() => floater.remove(), 1500);
-                        
-                        // Update views modal list if open
-                        const overlay = document.getElementById('mvViewsOverlay');
-                        if (overlay && !overlay.classList.contains('hidden')) {
-                            showViews();
-                        }
                     }
                 }
             }
@@ -1197,6 +1226,11 @@ SDH.Moments = (function() {
         modal.classList.add('flex');
         _initMentionInputs();
         playMoment();
+
+        // Sync fresh viewer counts/lists from server when opening own story
+        if (String(currentUserId) === String(window.SDH_DATA?.currentUserId || '')) {
+            fetchMoments();
+        }
     }
 
     function _clearPlaybackTimers() {
@@ -1485,7 +1519,7 @@ SDH.Moments = (function() {
         viewsBtn.classList.toggle('hidden', !isMine);
         if (isMine) {
             moment.viewers = moment.viewers || [];
-            document.getElementById('mvViewsCount').innerText = moment.viewers.length;
+            document.getElementById('mvViewsCount').innerText = _buildMergedViewersList(moment).length;
         }
 
         // Toggle owner bar (Caption Edit) vs viewer bar (Emojis & Reply)
@@ -1501,17 +1535,31 @@ SDH.Moments = (function() {
             }
         }
 
-        // Send view API if it's not mine and not already seen
-        if (!isMine && !isSeen(moment)) {
-            fetch(`/messaging/api/moments/${moment.id}/view/`, {
-                method: 'POST',
-                headers: {
-                    'X-CSRFToken': window.SDH_DATA.csrfToken
-                }
-            }).catch(e => console.error("Failed to track view", e));
+        // Send view API for others' stories and commit seen state after confirmation;
+        // for owner preview, mark seen immediately so owner's tray transitions saffron -> grey.
+        if (isMine) {
+            markViewed(moment);
+        } else if (!isSeen(moment)) {
+            const viewKey = _momentSeenKey(moment);
+            if (!pendingViewRequests.has(viewKey)) {
+                pendingViewRequests.add(viewKey);
+                fetch(`/messaging/api/moments/${moment.id}/view/`, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'X-CSRFToken': window.SDH_DATA.csrfToken
+                    }
+                })
+                .then(res => {
+                    if (res.ok) {
+                        markViewed(moment);
+                        renderTray();
+                    }
+                })
+                .catch(e => console.error("Failed to track view", e))
+                .finally(() => pendingViewRequests.delete(viewKey));
+            }
         }
-
-        markViewed(moment.id);
 
         // Update Progress Bars
         const progressContainer = document.getElementById('momentProgressContainer');
@@ -1874,34 +1922,32 @@ SDH.Moments = (function() {
         }
     }
 
-    function showViews() {
-        const userGroup = momentsData.find(g => g.user_id === currentUserId);
-        if (!userGroup) return;
-        const moment = userGroup.moments[currentMomentIndex];
-        
-        pauseMoment('views');
-
-        const overlay = document.getElementById('mvViewsOverlay');
-        const list = document.getElementById('mvViewsList');
-        list.innerHTML = '';
-        
-        const viewers = moment.viewers || [];
-        const reactions = moment.reactions || [];
-        
-        // Ensure reactors are in the viewers list
+    function _buildMergedViewersList(moment) {
+        const merged = [...(moment?.viewers || [])];
+        const reactions = moment?.reactions || [];
         reactions.forEach(r => {
-            if (!viewers.some(v => v.id == r.user_id)) {
-                viewers.push({
+            if (!merged.some(v => String(v.id) === String(r.user_id))) {
+                merged.push({
                     id: r.user_id,
                     username: r.username,
                     avatar: r.avatar
                 });
             }
         });
+        return merged;
+    }
+
+    function _renderViewsList(moment) {
+        const list = document.getElementById('mvViewsList');
+        if (!list) return;
+        list.innerHTML = '';
+
+        const viewers = _buildMergedViewersList(moment);
+        const reactions = moment?.reactions || [];
 
         if (viewers.length > 0) {
             viewers.forEach(v => {
-                const reaction = reactions.find(r => r.user_id == v.id);
+                const reaction = reactions.find(r => String(r.user_id) === String(v.id));
                 const row = document.createElement('div');
                 row.className = 'flex items-center justify-between p-2 hover:bg-divine-surface rounded-xl cursor-default transition-colors';
 
@@ -1934,11 +1980,25 @@ SDH.Moments = (function() {
         } else {
             list.innerHTML = '<p class="text-center text-divine-muted text-xs mt-10">No views yet.</p>';
         }
+    }
 
+    function showViews() {
+        const userGroup = momentsData.find(g => String(g.user_id) === String(currentUserId));
+        if (!userGroup) return;
+        const moment = userGroup.moments[currentMomentIndex];
+        if (!moment) return;
+
+        pauseMoment('views');
+        _renderViewsList(moment);
+
+        const overlay = document.getElementById('mvViewsOverlay');
         overlay.classList.remove('hidden');
         // Trigger reflow
         void overlay.offsetWidth;
         document.getElementById('mvViewsPanel').classList.remove('translate-y-full');
+
+        // Refresh latest viewers from backend in case any WS notification was missed
+        fetchMoments();
     }
 
     function hideViews() {

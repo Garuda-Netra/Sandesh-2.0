@@ -1,8 +1,14 @@
 import threading
 import requests
-from django.contrib.auth.signals import user_logged_in
+from django.contrib.auth.signals import user_logged_in, user_logged_out
+from django.core.cache import cache
 from django.dispatch import receiver
 from .models import UserSession
+from .clerk_auth import (
+    REVOKED_DJANGO_SESS_CACHE_KEY,
+    WS_AUTH_OK_CACHE_KEY,
+    _broadcast_force_logout_sessions,
+)
 from user_agents import parse
 
 def fetch_location(session_id, ip):
@@ -54,6 +60,18 @@ def track_user_session(sender, user, request, **kwargs):
     else:
         ip = request.META.get('REMOTE_ADDR')
 
+    # Determine auth provider binding stored in session (defaults safely to 'django')
+    auth_provider = request.session.get('auth_provider')
+    if auth_provider not in (UserSession.AUTH_PROVIDER_DJANGO, UserSession.AUTH_PROVIDER_CLERK):
+        auth_provider = UserSession.AUTH_PROVIDER_DJANGO
+
+    if auth_provider == UserSession.AUTH_PROVIDER_CLERK:
+        clerk_user_id = request.session.get('clerk_user_id')
+        clerk_session_id = request.session.get('clerk_session_id')
+    else:
+        clerk_user_id = None
+        clerk_session_id = None
+
     # Create UserSession
     user_session, created = UserSession.objects.update_or_create(
         session_key=session_key,
@@ -63,8 +81,30 @@ def track_user_session(sender, user, request, **kwargs):
             'os': os_name,
             'browser': browser_name,
             'ip_address': ip,
+            'auth_provider': auth_provider,
+            'clerk_user_id': clerk_user_id,
+            'clerk_session_id': clerk_session_id,
         }
     )
 
+    cache.delete(REVOKED_DJANGO_SESS_CACHE_KEY.format(sk=session_key))
+
     if created and ip:
         threading.Thread(target=fetch_location, args=(user_session.id, ip), daemon=True).start()
+
+
+@receiver(user_logged_out)
+def cleanup_user_session_on_logout(sender, request, user, **kwargs):
+    """Remove UserSession row and force-close lingering WebSockets on logout."""
+    if not request or not hasattr(request, 'session'):
+        return
+
+    session_key = getattr(request.session, 'session_key', None)
+    if not session_key:
+        return
+
+    try:
+        UserSession.objects.filter(session_key=session_key).delete()
+        _broadcast_force_logout_sessions([session_key])
+    except Exception:
+        pass

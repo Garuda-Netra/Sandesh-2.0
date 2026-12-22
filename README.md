@@ -1,8 +1,21 @@
+<div align="center">
+
 # 🕊️ Sandesh 2.0
 
-> *"True communication isn't just about sending packets across a wire - it's about trust, privacy, and genuine human connection."*
+**Real-Time Messaging · Zero-Knowledge E2EE · WebRTC Calls · 24h Moments · Vyasa AI**
+
+> *"True communication isn't just about sending packets across a wire — it's about trust, privacy, and genuine human connection."*
+
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Django](https://img.shields.io/badge/Django-5.2-092E20?style=for-the-badge&logo=django&logoColor=white)](https://www.djangoproject.com/)
+[![Channels](https://img.shields.io/badge/Channels-WebSockets-7C3AED?style=for-the-badge)](https://channels.readthedocs.io/)
+[![Clerk](https://img.shields.io/badge/Clerk-Core%203-6C47FF?style=for-the-badge)](https://clerk.com/)
+[![E2EE](https://img.shields.io/badge/E2EE-ECDH%20%2B%20AES--GCM--256-FF7700?style=for-the-badge)](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto)
+[![PWA](https://img.shields.io/badge/PWA-Installable-10B981?style=for-the-badge)](https://web.dev/progressive-web-apps/)
 
 **Crafted with care & passion by Prince Kumar** • [GitHub Repository](https://github.com/Garuda-Netra/Sandesh-2.0)
+
+</div>
 
 ---
 
@@ -42,7 +55,16 @@ Sandesh blends timeless Indian philosophical roots with clean, fluid modern desi
 * **ECDH P-256 Key Exchange**: Authenticated key agreement creates unique shared secrets for every chat.
 * **AES-GCM-256 Authenticated Encryption**: Every message is sealed with a fresh 12-byte initialization vector. 
 * **Zero-Knowledge Architecture**: The server only routes ciphertext. Even if someone intercepts the database, your message contents look like unreadable random bytes.
-* **Encrypted Group Chats**: Group keys are symmetrically rotated and encrypted individually for every member's public key.
+* **Automatic Cross-Device & Group Key Sync**: Encrypted group AES keys are distributed automatically when members join and re-wrapped in real time (`group_key_requested` / `group_key_updated`) across desktop and mobile browsers/WebViews.
+
+---
+
+### 🛡️ Synchronized Clerk Core 3 + Django Security Architecture *(New!)*
+* **Hybrid Native + SSO Sign-In**: Supports both classic Sandesh username/email/password accounts and Google SSO via **Clerk Core 3** (`@clerk/clerk-js@6.50.6` + `@clerk/ui@1.48.0`).
+* **Verified Identity & Session Binding**: Binds Clerk accounts by verified `clerk_user_id` (`sub`) and `clerk_session_id` (`sid`), prevents email-only pre-hijacking of password accounts, and blocks locked, banned, or revoked accounts immediately.
+* **Svix-Verified Webhooks**: Hardened `POST /api/webhooks/clerk/` endpoint verifies `svix-id`/`svix-timestamp`/`svix-signature`, deduplicates deliveries, guards against out-of-order events, and falls back to throttled server-side session revalidation.
+* **Instant WebSocket Revocation**: Enforces active session checks across private chat, group chat, global notifications, and WebRTC signaling consumers (`force_logout` + immediate close).
+* **Multi-Device Management & 30-Day Account Recovery**: Manage active sessions per device cleanly and preserve a 30-day soft-deletion grace period before scheduled data purge.
 
 ---
 
@@ -81,8 +103,10 @@ Sandesh blends timeless Indian philosophical roots with clean, fluid modern desi
 
 ---
 
-### 📸 24-Hour Moments & Status Privacy
-* **Ephemeral Stories**: Share photos or text thoughts that automatically disappear after 24 hours.
+### 📸 24-Hour Moments, Saffron Rings & Live "Viewed By"
+* **Ephemeral Stories**: Share photos, videos, or text thoughts with a real-time circular upload progress popup that automatically expire after 24 hours.
+* **Signature Sandesh Saffron Ring**: Unseen stories glow in **Sandesh Saffron** (`#FF7700`) and transition smoothly to grey once viewed.
+* **Live "Viewed by" & Reactions**: Instant WebSocket viewer count updates, live viewer list sync, and floating emoji reactions.
 * **Granular Audience Filtering**:
   * *All Contacts:* Shared with all mutual friends.
   * *My Contacts Except...:* Keep specific individuals from seeing an update.
@@ -111,6 +135,7 @@ Sandesh blends timeless Indian philosophical roots with clean, fluid modern desi
 |---|---|---|
 | **Backend Core** | Python 3.12 + Django 5.2 | Robust, secure, and battle-tested web foundation |
 | **Real-Time Layer** | Django Channels 4.3 + Daphne | Full ASGI WebSocket pipeline for sub-millisecond updates |
+| **Authentication & Webhooks** | Clerk Core 3 (`6.50.6`) + Svix + PyJWT | Seamless Google SSO paired with Svix-verified revocation sync |
 | **Client Cryptography** | Web Crypto API (SubtleCrypto) | Hardware-accelerated browser-native ECDH + AES-GCM-256 |
 | **Biometric Auth** | WebAuthn API | Passwordless biometric authentication using your device hardware |
 | **PWA & Offline** | Service Workers + Cache Storage | Installable app shell with offline fallbacks and instant load times |
@@ -128,13 +153,13 @@ Sandesh blends timeless Indian philosophical roots with clean, fluid modern desi
 ```text
 Sandesh-2.0/
 ├── backend/
-│   ├── messaging/         # Chat, WebSockets, Calls, Moments, Chat Lock & AI
-│   ├── users/             # Authentication, Profiles, Sessions & Security
+│   ├── messaging/         # Chat, WebSockets, Calls, Moments, E2EE Key Sync, Chat Lock & AI
+│   ├── users/             # Clerk + Django Auth Sync, Webhooks, Middleware, Profiles & Sessions
 │   ├── sdh/               # Django settings, ASGI/WSGI entry points & routing
 │   └── manage.py          # Django management CLI
 ├── frontend/
 │   ├── static/
-│   │   ├── js/            # Modular scripts (chat, e2eCrypto, locationShare, chatLock, webrtc)
+│   │   ├── js/            # Modular scripts (chat, e2eCrypto, moments, locationShare, chatLock, webrtc)
 │   │   ├── css/           # Glassmorphic CSS design system and theme tokens
 │   │   ├── icons/         # PWA app icons and favicons
 │   │   └── sounds/        # Studio-grade acoustic caller ringtones (.wav)
@@ -142,6 +167,18 @@ Sandesh-2.0/
 ├── .env.example           # Friendly configuration template
 ├── Procfile               # Cloud deployment descriptor (Daphne ASGI + Migrations)
 └── requirements.txt       # Production dependencies
+```
+
+---
+
+## 🧪 Running Automated Tests
+
+Sandesh includes automated Django + Channels tests covering Clerk auth/session sync, Svix webhook verification, WebSocket revocation, 30-day account recovery, Moments view sync, and E2EE group key synchronization:
+
+```bash
+cd backend
+python manage.py check
+python manage.py test -v 2
 ```
 
 ---
@@ -240,9 +277,10 @@ web: python backend/manage.py migrate && daphne -b 0.0.0.0 -p $PORT sdh.asgi:app
 1. Set `DEBUG=False` in your cloud environment.
 2. Generate a secure, random `SECRET_KEY`.
 3. Provide a managed **PostgreSQL** connection string via `DATABASE_URL`.
-4. Provide a managed **Redis** instance (e.g. Upstash Redis) via `REDIS_URL` for multi-worker WebSockets.
-5. Add your **Cloudinary** credentials (`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`) for persistent media storage.
-6. Add your free **Google Gemini API Key** (`GEMINI_API_KEY`) if you'd like to enable Vyasa AI.
+4. Provide a managed **Redis** instance (e.g. Upstash Redis) via `REDIS_URL` for multi-worker WebSockets & shared cache.
+5. Configure Clerk variables (`CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SIGNING_SECRET`) and subscribe `https://<your-domain>/api/webhooks/clerk/` in Clerk Dashboard to `user.updated`, `user.deleted`, `user.created`, `session.revoked`, `session.ended`, `session.removed`, and `session.created`.
+6. Add your **Cloudinary** credentials (`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`) for persistent media storage.
+7. Add your free **Google Gemini API Key** (`GEMINI_API_KEY`) if you'd like to enable Vyasa AI.
 
 ---
 

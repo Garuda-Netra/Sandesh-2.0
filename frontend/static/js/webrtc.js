@@ -220,7 +220,8 @@ SDH.WebRTC = (() => {
     signalSocket.onerror = e => console.error('[WebRTC] Signal socket error:', e);
     signalSocket.onclose = e => {
       signalSocket = null;
-      if (e.code !== 1000 && currentUsername) {
+      const noReconnectCodes = new Set([1000, 4001, 4002, 4003, 4004]);
+      if (!noReconnectCodes.has(e.code) && currentUsername) {
         // Reconnect with back-off so we stay reachable even after brief disconnects
         const delay = isCallActive ? 1000 : 4000;
         setTimeout(() => _openSignalSocket(currentUsername), delay);
@@ -277,6 +278,12 @@ SDH.WebRTC = (() => {
     try { data = JSON.parse(event.data); } catch { return; }
 
     switch (data.type) {
+      case 'force_logout':
+        try {
+          if (isCallActive) hangup('Session terminated.');
+        } catch (err) { }
+        window.location.href = '/logout/';
+        return;
       case 'call-request':
         await handleIncomingCallRequest(data);
         break;

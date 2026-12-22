@@ -3312,6 +3312,21 @@ def edit_moment_caption(request, moment_id):
     return JsonResponse({'status': 'ok', 'caption': new_caption})
 
 
+def _resolve_moment_user_avatar(user):
+    """Resolve user avatar URL consistently across get_moments, view_moment, and react_moment."""
+    prof = getattr(user, 'profile', None)
+    if not prof:
+        return None
+    if prof.avatar_url:
+        return prof.avatar_url
+    if prof.avatar and prof.avatar.name:
+        try:
+            return prof.avatar.url
+        except Exception:
+            return None
+    return None
+
+
 @require_POST
 @csrf_protect
 def view_moment(request, moment_id):
@@ -3343,14 +3358,14 @@ def view_moment(request, moment_id):
                         'viewer': {
                             'id': request.user.id,
                             'username': request.user.username,
-                            'avatar': request.user.profile.avatar_url if hasattr(request.user, 'profile') and request.user.profile.avatar_url else f"https://ui-avatars.com/api/?name={request.user.username}&background=random"
+                            'avatar': _resolve_moment_user_avatar(request.user),
                         }
                     }
                 )
             except Exception:
                 pass
         
-    return JsonResponse({'status': 'ok'})
+    return JsonResponse({'status': 'ok', 'viewers_count': moment.viewers.count()})
 
 
 @login_required
@@ -3376,7 +3391,7 @@ def react_moment(request, moment_id):
     # Update or add reaction for this user
     user_id = request.user.id
     username = request.user.username
-    avatar = request.user.profile.avatar_url if hasattr(request.user, 'profile') and request.user.profile.avatar_url else f"https://ui-avatars.com/api/?name={username}&background=random"
+    avatar = _resolve_moment_user_avatar(request.user)
     
     # Remove existing reaction by this user if any (user can only have one active reaction per moment)
     reactions = [r for r in reactions if r.get('user_id') != user_id]
@@ -5048,6 +5063,7 @@ def e2e_group_key(request, group_id):
 
     valid_member_ids = set(group.memberships.values_list('user_id', flat=True))
     saved_count = 0
+    updated_user_ids = []
 
     for item in keys_data:
         target_uid = item.get('user_id')
@@ -5067,10 +5083,84 @@ def e2e_group_key(request, group_id):
             }
         )
         saved_count += 1
+        if target_uid != request.user.id:
+            updated_user_ids.append(target_uid)
+
+    if updated_user_ids:
+        try:
+            channel_layer = get_channel_layer()
+            for uid in set(updated_user_ids):
+                async_to_sync(channel_layer.group_send)(
+                    f'user_chat_{uid}',
+                    {
+                        'type': 'group_key_updated',
+                        'group_id': group.id,
+                        'sender_username': request.user.username,
+                    }
+                )
+        except Exception:
+            pass
 
     return JsonResponse({
         'status': 'ok',
         'saved_count': saved_count
+    })
+
+
+@login_required
+@require_POST
+def e2e_request_group_key(request, group_id):
+    """
+    Notify online group key holders that a member needs the encrypted AES group key
+    (e.g. newly joined member or cross-device browser with rotated ECDH public key).
+    Optionally deletes the requester's stale/undecryptable GroupE2EKey first.
+    """
+    group = get_object_or_404(Group, id=group_id)
+    if not GroupMembership.objects.filter(group=group, user=request.user).exists():
+        return JsonResponse({'error': 'Forbidden: Not a member of this group'}, status=403)
+
+    invalidate_existing = False
+    try:
+        body = json.loads(request.body or b'{}')
+        if isinstance(body, dict):
+            invalidate_existing = bool(body.get('invalidate_existing', False))
+    except (json.JSONDecodeError, ValueError):
+        pass
+
+    if invalidate_existing:
+        GroupE2EKey.objects.filter(group=group, user=request.user).delete()
+
+    holder_ids = list(
+        GroupE2EKey.objects
+        .filter(group=group)
+        .exclude(user_id=request.user.id)
+        .values_list('user_id', flat=True)
+    )
+    if not holder_ids:
+        holder_ids = list(
+            group.memberships
+            .exclude(user_id=request.user.id)
+            .values_list('user_id', flat=True)
+        )
+
+    event_payload = {
+        'type': 'group_key_requested',
+        'group_id': group.id,
+        'requester_id': request.user.id,
+        'requester_username': request.user.username,
+    }
+
+    try:
+        channel_layer = get_channel_layer()
+        async_to_sync(channel_layer.group_send)(f'group_chat_{group.id}', event_payload)
+        for uid in set(holder_ids):
+            async_to_sync(channel_layer.group_send)(f'user_chat_{uid}', event_payload)
+    except Exception:
+        pass
+
+    return JsonResponse({
+        'status': 'ok',
+        'notified_holders': len(set(holder_ids)),
     })
 
 

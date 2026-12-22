@@ -12,6 +12,7 @@ import asyncio
 
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
 
@@ -31,10 +32,195 @@ def room_name_for_ids(user_a_id: int, user_b_id: int) -> str:
 
 _presence_tasks = set()
 
+class ClerkWebSocketAuthMixin:
+    """
+    Shared authentication and revocation enforcement across all WebSocket consumers.
+    Verifies Django + Clerk sessions on connect, inbound receive frames, and
+    outbound send frames while preserving force_logout and native logins.
+    """
+
+    async def _authenticate_ws_connection(self) -> tuple[bool, int]:
+        user = self.scope.get('user')
+        if not user or not getattr(user, 'is_authenticated', False):
+            return False, 4001
+
+        self.me = user
+        self._revoked = False
+        session_obj = self.scope.get('session')
+        self.session_key = getattr(session_obj, 'session_key', None) if session_obj else None
+        self._ws_clerk_session_id = None
+        self._ws_clerk_user_id = None
+        self._ws_auth_provider = 'django'
+
+        if session_obj is not None:
+            try:
+                self._ws_auth_provider = session_obj.get('auth_provider') or 'django'
+                self._ws_clerk_session_id = session_obj.get('clerk_session_id')
+                self._ws_clerk_user_id = session_obj.get('clerk_user_id')
+            except Exception:
+                pass
+
+        ok, close_code, refreshed_ts = await self._verify_ws_session_db(allow_api_call=True)
+        if not ok:
+            return False, close_code
+
+        if refreshed_ts is not None and session_obj is not None:
+            try:
+                session_obj['clerk_last_verified_at'] = refreshed_ts
+                await database_sync_to_async(session_obj.save)()
+            except Exception:
+                pass
+
+        if self.session_key:
+            reval_ttl = max(1, min(10, int(getattr(settings, 'CLERK_SESSION_REVALIDATION_SECONDS', 60))))
+            cache.set(f'sdh_ws_auth_ok_{self.session_key}', True, timeout=reval_ttl)
+
+        return True, 0
+
+    @database_sync_to_async
+    def _verify_ws_session_db(self, allow_api_call: bool = True) -> tuple[bool, int, float | None]:
+        from django.contrib.sessions.models import Session
+        from users.clerk_auth import (
+            REVOKED_DJANGO_SESS_CACHE_KEY,
+            invalidate_django_session_keys,
+            validate_clerk_session_for_session_data,
+        )
+        from users.models import UserProfile
+
+        user = User.objects.filter(pk=self.scope['user'].pk).first()
+        if not user or not user.is_active:
+            return False, 4001, None
+
+        profile = UserProfile.objects.filter(user=user).first()
+        if profile and not profile.is_active_account:
+            return False, 4002, None
+
+        session_obj = self.scope.get('session')
+        session_key = getattr(session_obj, 'session_key', None) if session_obj else getattr(self, 'session_key', None)
+
+        if session_key and cache.get(REVOKED_DJANGO_SESS_CACHE_KEY.format(sk=session_key)):
+            return False, 4003, None
+
+        session_data = {}
+        if session_obj is not None:
+            for key in ('auth_provider', 'clerk_user_id', 'clerk_session_id', 'clerk_last_verified_at'):
+                try:
+                    if key in session_obj:
+                        session_data[key] = session_obj[key]
+                except Exception:
+                    pass
+
+        if session_key and 'db' in getattr(settings, 'SESSION_ENGINE', 'django.contrib.sessions.backends.db'):
+            if not Session.objects.filter(session_key=session_key).exists():
+                cache.set(REVOKED_DJANGO_SESS_CACHE_KEY.format(sk=session_key), True, timeout=86400)
+                return False, 4003, None
+
+        if session_data.get('auth_provider') == 'clerk' or session_data.get('clerk_session_id'):
+            is_valid, _reason, refreshed_ts = validate_clerk_session_for_session_data(
+                user,
+                session_key,
+                session_data,
+                allow_api_call=allow_api_call,
+            )
+            if not is_valid:
+                if session_key:
+                    invalidate_django_session_keys([session_key], notify_ws=False)
+                return False, 4003, None
+            return True, 0, refreshed_ts
+
+        # Passwordless Clerk accounts without session metadata must still honor Clerk restrictions
+        if profile and profile.is_clerk_restricted and not user.has_usable_password():
+            return False, 4003, None
+
+        return True, 0, None
+
+    async def _join_auth_control_groups(self):
+        if getattr(self, 'session_key', None):
+            self.session_group = f'session_{self.session_key}'
+            await self.channel_layer.group_add(self.session_group, self.channel_name)
+        if getattr(self, 'me', None):
+            self.user_control_group = f'user_control_{self.me.id}'
+            await self.channel_layer.group_add(self.user_control_group, self.channel_name)
+
+    async def _leave_auth_control_groups(self):
+        if hasattr(self, 'session_group'):
+            await self.channel_layer.group_discard(self.session_group, self.channel_name)
+        if hasattr(self, 'user_control_group'):
+            await self.channel_layer.group_discard(self.user_control_group, self.channel_name)
+
+    def _is_fast_revoked(self) -> bool:
+        if getattr(self, '_revoked', False):
+            return True
+        sk = getattr(self, 'session_key', None)
+        if sk and cache.get(f'sdh_revoked_session_{sk}'):
+            return True
+        sid = getattr(self, '_ws_clerk_session_id', None)
+        if sid and cache.get(f'clerk_revoked_sess:{sid}'):
+            return True
+        return False
+
+    async def _enforce_active_auth(self) -> bool:
+        if self._is_fast_revoked():
+            await self.force_logout({})
+            return False
+
+        sk = getattr(self, 'session_key', None)
+        if sk and cache.get(f'sdh_ws_auth_ok_{sk}') is True:
+            return True
+
+        ok, close_code, refreshed_ts = await self._verify_ws_session_db(allow_api_call=True)
+        if not ok:
+            if close_code == 4003:
+                await self.force_logout({})
+            else:
+                self._revoked = True
+                try:
+                    await self.close(code=close_code)
+                except Exception:
+                    pass
+            return False
+
+        session_obj = self.scope.get('session')
+        if refreshed_ts is not None and session_obj is not None:
+            try:
+                session_obj['clerk_last_verified_at'] = refreshed_ts
+                await database_sync_to_async(session_obj.save)()
+            except Exception:
+                pass
+
+        if sk:
+            reval_ttl = max(1, min(10, int(getattr(settings, 'CLERK_SESSION_REVALIDATION_SECONDS', 60))))
+            cache.set(f'sdh_ws_auth_ok_{sk}', True, timeout=reval_ttl)
+        return True
+
+    async def send(self, text_data=None, bytes_data=None, close=False):
+        """Block outbound protected data if this WebSocket connection's auth was revoked."""
+        if close and not text_data and not bytes_data:
+            await super().send(close=True)
+            return
+        if not await self._enforce_active_auth():
+            return
+        await super().send(text_data=text_data, bytes_data=bytes_data, close=close)
+
+    async def force_logout(self, event):
+        """Relay force logout signal to frontend and close connection cleanly."""
+        if getattr(self, '_revoked', False):
+            return
+        self._revoked = True
+        try:
+            await super().send(text_data=json.dumps({'type': 'force_logout'}))
+        except Exception:
+            pass
+        try:
+            await self.close(code=4003)
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # 1. ChatConsumer
 # ---------------------------------------------------------------------------
-class ChatConsumer(AsyncWebsocketConsumer):
+class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
     """
     Handles real-time messaging.
 
@@ -45,17 +231,12 @@ class ChatConsumer(AsyncWebsocketConsumer):
     # ---- Connection lifecycle ----------------------------------------------
 
     async def connect(self):
-        if not self.scope['user'].is_authenticated:
-            await self.close(code=4001)
+        auth_ok, close_code = await self._authenticate_ws_connection()
+        if not auth_ok:
+            await self.close(code=close_code)
             return
 
-        self.me = self.scope['user']
         self._presence_debounce_seconds = 3.0
-
-        # Reject soft-deleted accounts
-        if await self.is_account_deleted(self.me):
-            await self.close(code=4002)
-            return
 
         route_kwargs = self.scope.get('url_route', {}).get('kwargs', {})
         self.other_user = await self.resolve_other_user(route_kwargs)
@@ -75,12 +256,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         self.personal_group = f"user_chat_{self.me.id}"
         await self.channel_layer.group_add(self.personal_group, self.channel_name)
 
-        # Join session-specific group for force logout
-        session_obj = self.scope.get('session')
-        self.session_key = getattr(session_obj, 'session_key', None)
-        if self.session_key:
-            self.session_group = f"session_{self.session_key}"
-            await self.channel_layer.group_add(self.session_group, self.channel_name)
+        # Join session & user control groups for force logout / revocation
+        await self._join_auth_control_groups()
 
         # Mark user active only when their first chat socket connects.
         # Switching chats closes/reopens sockets; we avoid flapping presence.
@@ -154,8 +331,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if hasattr(self, 'personal_group'):
             await self.channel_layer.group_discard(self.personal_group, self.channel_name)
 
-        if hasattr(self, 'session_group'):
-            await self.channel_layer.group_discard(self.session_group, self.channel_name)
+        await self._leave_auth_control_groups()
 
         if hasattr(self, 'me'):
             # Mark offline only when the last chat socket disconnects.
@@ -189,6 +365,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
     # ---- Inbound messages --------------------------------------------------
 
     async def receive(self, text_data=None, bytes_data=None):
+        if not await self._enforce_active_auth():
+            return
+
         try:
             data = json.loads(text_data)
         except (json.JSONDecodeError, TypeError):
@@ -224,13 +403,6 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.handle_retention_update(data)
         else:
             await self.send_error(f'Unknown message type: {msg_type}')
-
-    async def force_logout(self, event):
-        """Relay force logout signal to frontend."""
-        await self.send(text_data=json.dumps({
-            'type': 'force_logout'
-        }))
-        await self.close(code=4003)
 
     async def user_settings_updated(self, event: dict):
         """Relay user settings updates to frontend over WebSocket."""
@@ -1489,11 +1661,26 @@ class ChatConsumer(AsyncWebsocketConsumer):
     async def group_member_update(self, event):
         await self.send(text_data=json.dumps(event))
 
+    async def group_key_requested(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'group_key_requested',
+            'group_id': event.get('group_id'),
+            'requester_id': event.get('requester_id'),
+            'requester_username': event.get('requester_username'),
+        }))
+
+    async def group_key_updated(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'group_key_updated',
+            'group_id': event.get('group_id'),
+            'sender_username': event.get('sender_username'),
+        }))
+
 
 # ---------------------------------------------------------------------------
 # 2. SignalingConsumer (WebRTC)
 # ---------------------------------------------------------------------------
-class SignalingConsumer(AsyncWebsocketConsumer):
+class SignalingConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
     """
     Acts as the WebRTC signaling server.
 
@@ -1509,11 +1696,10 @@ class SignalingConsumer(AsyncWebsocketConsumer):
     # ── Connection lifecycle ─────────────────────────────────────
 
     async def connect(self):
-        if not self.scope['user'].is_authenticated:
-            await self.close(code=4001)
+        auth_ok, close_code = await self._authenticate_ws_connection()
+        if not auth_ok:
+            await self.close(code=close_code)
             return
-
-        self.me = self.scope['user']
 
         # Each user joins ONE personal inbox group based on their own ID.
         # This means ANY other user can send signals to them as long as they
@@ -1521,6 +1707,7 @@ class SignalingConsumer(AsyncWebsocketConsumer):
         self.user_group = f'user_{self.me.id}'
 
         await self.channel_layer.group_add(self.user_group, self.channel_name)
+        await self._join_auth_control_groups()
         await self.accept()
         logger.info(
             f'[Signal] {self.me.username} (id={self.me.id}) connected -- '
@@ -1530,11 +1717,15 @@ class SignalingConsumer(AsyncWebsocketConsumer):
     async def disconnect(self, code):
         if hasattr(self, 'user_group'):
             await self.channel_layer.group_discard(self.user_group, self.channel_name)
+        await self._leave_auth_control_groups()
         logger.info(f'[Signal] {getattr(self, "me", "?")} disconnected (code={code})')
 
     # ── Inbound frames from the browser ─────────────────────────
 
     async def receive(self, text_data=None, bytes_data=None):
+        if not await self._enforce_active_auth():
+            return
+
         try:
             data = json.loads(text_data)
         except (json.JSONDecodeError, TypeError):
@@ -1617,7 +1808,12 @@ class SignalingConsumer(AsyncWebsocketConsumer):
     @database_sync_to_async
     def _resolve_user(self, username: str):
         try:
-            return User.objects.select_related('profile').filter(username=username, is_active=True).first()
+            return (
+                User.objects.select_related('profile')
+                .filter(username=username, is_active=True)
+                .exclude(profile__is_active_account=False)
+                .first()
+            )
         except Exception as exc:
             logger.warning(f'[Signal] _resolve_user error: {exc}')
             return None
@@ -1660,11 +1856,11 @@ class GroupChatConsumer(ChatConsumer):
     """
 
     async def connect(self):
-        if not self.scope['user'].is_authenticated:
-            await self.close(code=4001)
+        auth_ok, close_code = await self._authenticate_ws_connection()
+        if not auth_ok:
+            await self.close(code=close_code)
             return
 
-        self.me = self.scope['user']
         self.group_id = int(self.scope['url_route']['kwargs']['group_id'])
         self.room_group = f'group_chat_{self.group_id}'
 
@@ -1679,6 +1875,7 @@ class GroupChatConsumer(ChatConsumer):
         
         self.personal_group = f'user_chat_{self.me.id}'
         await self.channel_layer.group_add(self.personal_group, self.channel_name)
+        await self._join_auth_control_groups()
         
         self._presence_debounce_seconds = 3.0
         became_online = await self._incr_active_connections()
@@ -1732,8 +1929,10 @@ class GroupChatConsumer(ChatConsumer):
                 except Exception:
                     pass
             await self.channel_layer.group_discard(self.room_group, self.channel_name)
+        await self.channel_layer.group_discard('presence_all', self.channel_name)
         if hasattr(self, 'personal_group'):
             await self.channel_layer.group_discard(self.personal_group, self.channel_name)
+        await self._leave_auth_control_groups()
             
         if hasattr(self, 'me'):
             became_offline = await self._decr_active_connections()
@@ -1743,6 +1942,9 @@ class GroupChatConsumer(ChatConsumer):
                 task.add_done_callback(_presence_tasks.discard)
 
     async def receive(self, text_data=None, bytes_data=None):
+        if not await self._enforce_active_auth():
+            return
+
         try:
             data = json.loads(text_data)
         except (json.JSONDecodeError, TypeError):
@@ -2018,7 +2220,9 @@ class GroupChatConsumer(ChatConsumer):
         """Notify clients of membership changes so they can refresh the member list."""
         await self.send(text_data=json.dumps({
             'type': 'group_member_update',
-            'action': event.get('action'),  # 'added', 'removed', 'left', 'role_changed'
+            'action': event.get('action'),  # 'added', 'removed', 'left', 'role_changed', 'joined'
+            'group_id': event.get('group_id', self.group_id),
+            'group_name': event.get('group_name', ''),
             'user_id': event.get('user_id'),
             'username': event.get('username'),
             'role': event.get('role'),
@@ -2274,11 +2478,11 @@ class NotificationConsumer(ChatConsumer):
     Maintains online presence and receives personal notifications.
     """
     async def connect(self):
-        if not self.scope['user'].is_authenticated:
-            await self.close(code=4001)
+        auth_ok, close_code = await self._authenticate_ws_connection()
+        if not auth_ok:
+            await self.close(code=close_code)
             return
 
-        self.me = self.scope['user']
         self._presence_debounce_seconds = 3.0
 
         # No specific room or other_user. Only personal and presence groups.
@@ -2286,12 +2490,8 @@ class NotificationConsumer(ChatConsumer):
         await self.channel_layer.group_add(self.personal_group, self.channel_name)
         await self.channel_layer.group_add('presence_all', self.channel_name)
 
-        # Session group
-        session_obj = self.scope.get('session')
-        self.session_key = getattr(session_obj, 'session_key', None)
-        if self.session_key:
-            self.session_group = f"session_{self.session_key}"
-            await self.channel_layer.group_add(self.session_group, self.channel_name)
+        # Session & user control groups
+        await self._join_auth_control_groups()
 
         # Presence
         became_online = await self._incr_active_connections()
@@ -2351,8 +2551,7 @@ class NotificationConsumer(ChatConsumer):
         if hasattr(self, 'personal_group'):
             await self.channel_layer.group_discard(self.personal_group, self.channel_name)
 
-        if hasattr(self, 'session_group'):
-            await self.channel_layer.group_discard(self.session_group, self.channel_name)
+        await self._leave_auth_control_groups()
 
         if hasattr(self, 'me'):
             became_offline = await self._decr_active_connections()
@@ -2362,6 +2561,9 @@ class NotificationConsumer(ChatConsumer):
                 task.add_done_callback(_presence_tasks.discard)
 
     async def receive(self, text_data=None, bytes_data=None):
+        if not await self._enforce_active_auth():
+            return
+
         try:
             data = json.loads(text_data)
             msg_type = data.get('type')

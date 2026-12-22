@@ -16,6 +16,7 @@ urlpatterns = [
     path('login/', views.login_view, name='login'),
     path('logout/', views.logout_view, name='logout'),
     path('auth/clerk/login/', views.clerk_login_view, name='clerk_login'),
+    path('api/webhooks/clerk/', views.clerk_webhook_view, name='clerk_webhook'),
 
     # Profile & Settings
     path('profile/', views.profile_view, name='profile'),

@@ -125,6 +125,44 @@ class UserProfile(models.Model):
         help_text='Timestamp when the account was soft-deleted.'
     )
 
+    # ── Clerk authentication & lockout synchronization ──────────────────────
+    clerk_user_id = models.CharField(
+        max_length=128,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text='Verified Clerk user ID (sub) linked to this account.'
+    )
+    clerk_banned = models.BooleanField(
+        default=False,
+        help_text='True if the linked Clerk account is banned.'
+    )
+    clerk_locked = models.BooleanField(
+        default=False,
+        help_text='True if the linked Clerk account is locked.'
+    )
+    clerk_lockout_expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Optional expiration timestamp for a temporary Clerk lockout.'
+    )
+    clerk_deleted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Timestamp when the linked Clerk account was deleted.'
+    )
+    clerk_last_event_updated_at = models.BigIntegerField(
+        null=True,
+        blank=True,
+        help_text='Last Clerk user.updated_at (epoch ms) processed for ordering.'
+    )
+    clerk_last_event_timestamp = models.BigIntegerField(
+        null=True,
+        blank=True,
+        help_text='Last Clerk webhook event timestamp (epoch ms) tie-breaker.'
+    )
+
     class Meta:
         verbose_name = 'User Profile'
         verbose_name_plural = 'User Profiles'
@@ -167,6 +205,17 @@ class UserProfile(models.Model):
             return False
         from django.utils import timezone
         return timezone.now() >= self.deletion_deadline
+
+    @property
+    def is_clerk_restricted(self):
+        """True if Clerk access is banned, deleted, or currently locked."""
+        if self.clerk_deleted_at is not None or self.clerk_banned:
+            return True
+        if self.clerk_locked:
+            if self.clerk_lockout_expires_at is None:
+                return True
+            return timezone.now() < self.clerk_lockout_expires_at
+        return False
 
 
 
@@ -291,8 +340,23 @@ class UserSession(models.Model):
     """
     Tracks active devices and sessions for a user.
     """
+    AUTH_PROVIDER_DJANGO = 'django'
+    AUTH_PROVIDER_CLERK = 'clerk'
+    AUTH_PROVIDER_CHOICES = [
+        (AUTH_PROVIDER_DJANGO, 'Django'),
+        (AUTH_PROVIDER_CLERK, 'Clerk'),
+    ]
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='active_sessions')
     session_key = models.CharField(max_length=40, unique=True)
+    auth_provider = models.CharField(
+        max_length=20,
+        choices=AUTH_PROVIDER_CHOICES,
+        default=AUTH_PROVIDER_DJANGO,
+        db_index=True,
+    )
+    clerk_user_id = models.CharField(max_length=128, null=True, blank=True, db_index=True)
+    clerk_session_id = models.CharField(max_length=128, null=True, blank=True, db_index=True)
     device_name = models.CharField(max_length=255, blank=True, null=True)  # e.g., Windows, macOS, iPhone
     os = models.CharField(max_length=255, blank=True, null=True)  # e.g., Windows 10
     browser = models.CharField(max_length=255, blank=True, null=True)  # e.g., Chrome 114
@@ -307,6 +371,42 @@ class UserSession(models.Model):
 
     def __str__(self):
         return f'{self.user.username} - {self.device_name} ({self.ip_address})'
+
+
+class ProcessedClerkWebhookEvent(models.Model):
+    """
+    Tracks processed Svix webhook event IDs for strict idempotency.
+    """
+    svix_id = models.CharField(max_length=128, unique=True)
+    event_type = models.CharField(max_length=64, db_index=True)
+    event_timestamp = models.BigIntegerField(null=True, blank=True)
+    processed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Processed Clerk Webhook Event'
+        verbose_name_plural = 'Processed Clerk Webhook Events'
+
+    def __str__(self):
+        return f'{self.event_type} ({self.svix_id})'
+
+
+class RevokedClerkSession(models.Model):
+    """
+    Records revoked/ended/removed Clerk session IDs to block replay and
+    handle out-of-order session webhooks safely.
+    """
+    clerk_session_id = models.CharField(max_length=128, unique=True)
+    clerk_user_id = models.CharField(max_length=128, null=True, blank=True, db_index=True)
+    reason = models.CharField(max_length=64, default='revoked')
+    event_timestamp = models.BigIntegerField(null=True, blank=True)
+    revoked_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Revoked Clerk Session'
+        verbose_name_plural = 'Revoked Clerk Sessions'
+
+    def __str__(self):
+        return f'{self.clerk_session_id} [{self.reason}]'
 
 @receiver(post_delete, sender=UserProfile)
 def auto_delete_userprofile_avatar_on_delete(sender, instance, **kwargs):

@@ -267,7 +267,17 @@
     try {
       var s = window.location.search || '';
       var h = window.location.hash || '';
-      var isOAuth = s.indexOf('__clerk') !== -1 || h.indexOf('__clerk') !== -1 || sessionStorage.getItem('clerk_signing_in') === '1';
+      var signingIn = sessionStorage.getItem('clerk_signing_in');
+      var isRecent = false;
+      if (signingIn) {
+        var elapsed = Date.now() - parseInt(signingIn, 10);
+        if (!isNaN(elapsed) && elapsed < 300000) {
+          isRecent = true;
+        } else {
+          sessionStorage.removeItem('clerk_signing_in');
+        }
+      }
+      var isOAuth = s.indexOf('__clerk') !== -1 || h.indexOf('__clerk') !== -1 || isRecent;
       if (isOAuth) {
         var ov = document.getElementById('authLoadingOverlay');
         if (ov) ov.style.display = 'flex';
@@ -307,7 +317,17 @@
     // ── Handle Google OAuth / Clerk redirect if arriving on landing page ──
     const rawSearch = window.location.search || '';
     const rawHash = window.location.hash || '';
-    const isOAuthCallback = rawSearch.includes('__clerk') || rawHash.includes('__clerk') || sessionStorage.getItem('clerk_signing_in') === '1';
+    const signingInTime = sessionStorage.getItem('clerk_signing_in');
+    let isRecentSigningIn = false;
+    if (signingInTime) {
+      const elapsed = Date.now() - parseInt(signingInTime, 10);
+      if (!isNaN(elapsed) && elapsed < 300000) {
+        isRecentSigningIn = true;
+      } else {
+        sessionStorage.removeItem('clerk_signing_in');
+      }
+    }
+    const isOAuthCallback = rawSearch.includes('__clerk') || rawHash.includes('__clerk') || isRecentSigningIn;
 
     function showAuthOverlay(title, subtitle, status) {
       const ov = document.getElementById('authLoadingOverlay');
@@ -328,7 +348,14 @@
     async function syncWithDjango() {
       showAuthOverlay('Authenticating with Google', 'Securing your session and signing you into Sandesh...', 'Synchronizing account...');
 
-      const idToken = await window.Clerk.session.getToken();
+      let idToken = null;
+      try {
+        idToken = await window.Clerk.session.getToken();
+      } catch (tokenErr) {
+        console.error('[Sandesh] Landing page syncWithDjango: token error:', tokenErr);
+        hideAuthOverlay();
+        return false;
+      }
       if (!idToken) {
         console.error('[Sandesh] Landing page syncWithDjango: Clerk returned null token.');
         hideAuthOverlay();
@@ -376,24 +403,33 @@
       });
     }
 
-    if (isOAuthCallback || sessionStorage.getItem('clerk_signing_in') === '1') {
+    if (isOAuthCallback) {
       showAuthOverlay('Authenticating with Google', 'Verifying your credentials with Google...', 'Connecting to Sandesh...');
       const Clerk = await waitForClerk();
       if (Clerk) {
-        await Clerk.load();
-        if (Clerk.session) {
-          const syncWasPending = sessionStorage.getItem('clerk_sync_pending');
-          if (syncWasPending) {
-            console.warn('[Sandesh] Previous Clerk sync failed. Destroying Clerk session.');
-            sessionStorage.removeItem('clerk_sync_pending');
-            sessionStorage.removeItem('clerk_signing_in');
-            hideAuthOverlay();
-            try { await Clerk.signOut(); } catch (e) { }
+        try {
+          const loadOpts = window.__internal_ClerkUICtor
+            ? { ui: { ClerkUI: window.__internal_ClerkUICtor } }
+            : undefined;
+          await Clerk.load(loadOpts);
+          if (Clerk.session) {
+            const syncWasPending = sessionStorage.getItem('clerk_sync_pending');
+            if (syncWasPending) {
+              console.warn('[Sandesh] Previous Clerk sync failed. Destroying Clerk session.');
+              sessionStorage.removeItem('clerk_sync_pending');
+              sessionStorage.removeItem('clerk_signing_in');
+              hideAuthOverlay();
+              try { await Clerk.signOut(); } catch (e) { }
+            } else {
+              sessionStorage.removeItem('clerk_signing_in');
+              await syncWithDjango();
+              return;
+            }
           } else {
-            await syncWithDjango();
-            return;
+            hideAuthOverlay();
           }
-        } else {
+        } catch (err) {
+          console.error('[Sandesh] Landing Clerk load error:', err);
           hideAuthOverlay();
         }
       } else {

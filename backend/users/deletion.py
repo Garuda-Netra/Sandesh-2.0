@@ -46,6 +46,23 @@ def schedule_account_deletion(user):
             Session.objects.filter(session_key__in=session_keys).delete()
         UserSession.objects.filter(user=user).delete()
 
+    # Mark Django session keys revoked for active WebSocket enforcement
+    # (Intentional: do NOT revoke clerk_session_id globally so owner can sign back in within 30-day grace)
+    try:
+        from django.core.cache import cache
+        from users.clerk_auth import (
+            CLERK_USER_REVAL_CACHE_KEY,
+            REVOKED_DJANGO_SESS_CACHE_KEY,
+            WS_AUTH_OK_CACHE_KEY,
+        )
+        for sk in session_keys:
+            cache.set(REVOKED_DJANGO_SESS_CACHE_KEY.format(sk=sk), True, timeout=86400)
+            cache.delete(WS_AUTH_OK_CACHE_KEY.format(sk=sk))
+        if profile.clerk_user_id:
+            cache.delete(CLERK_USER_REVAL_CACHE_KEY.format(uid=profile.clerk_user_id))
+    except Exception as exc:
+        logger.warning("Failed to clear WS session caches during scheduled deletion: %s", exc)
+
     return profile, session_keys
 
 
@@ -138,8 +155,27 @@ def purge_user_account(user_id, dry_run=False):
         # Moment, UserSecurityCredential, ChatLock, CallLog, UserSession, UserSettings,
         # and GroupMembership.
         # GroupMessage.sender and Group.created_by default to SET_NULL (preserving group chat).
+        # Note: Clerk user records are intentionally NOT deleted automatically via Clerk Backend API
+        # so multi-app/staging Clerk identities are never destroyed unexpectedly during DB purge;
+        # all linked Django records and active sessions are purged cleanly here.
         username = user.username
+        clerk_user_id = profile.clerk_user_id if profile else None
         user.delete()
+
+    try:
+        from django.core.cache import cache
+        from users.clerk_auth import (
+            CLERK_USER_REVAL_CACHE_KEY,
+            REVOKED_DJANGO_SESS_CACHE_KEY,
+            WS_AUTH_OK_CACHE_KEY,
+        )
+        for sk in session_keys:
+            cache.set(REVOKED_DJANGO_SESS_CACHE_KEY.format(sk=sk), True, timeout=86400)
+            cache.delete(WS_AUTH_OK_CACHE_KEY.format(sk=sk))
+        if clerk_user_id:
+            cache.delete(CLERK_USER_REVAL_CACHE_KEY.format(uid=clerk_user_id))
+    except Exception as exc:
+        logger.warning("Failed to clear caches during account purge: %s", exc)
 
     # 4. Safely delete files from storage outside DB transaction to avoid blocking rollback
     storage_errors = 0
