@@ -6,6 +6,7 @@ Main chat interface and message history API.
 
 import json
 import os
+import re
 import requests
 import base64
 import logging
@@ -1030,17 +1031,25 @@ def upload_file(request):
         return JsonResponse({'error': 'Missing required fields.'}, status=400)
 
     # ── Security & Content Validation ───────────────────────────
+    preferred_name = request.POST.get('file_name', '').strip() or None
     try:
-        file_info = validate_uploaded_file(uploaded, max_size=_MAX_FILE_BYTES)
+        file_info = validate_uploaded_file(uploaded, max_size=_MAX_FILE_BYTES, preferred_name=preferred_name)
     except ValidationError as exc:
         msg_text = exc.message if hasattr(exc, 'message') else str(exc)
         return JsonResponse({'error': msg_text}, status=400)
     except Exception:
         return JsonResponse({'error': 'File validation failed.'}, status=400)
 
-    file_name    = file_info['safe_filename']
-    mime_type    = file_info['mime_type']
-    message_type = file_info['message_type']
+    safe_storage_name = file_info['safe_filename']
+    display_file_name = file_info.get('display_filename') or safe_storage_name
+    mime_type         = file_info['mime_type']
+    message_type      = file_info['message_type']
+
+    # Use sanitized ASCII filename for storage path while keeping exact original name for display/download
+    try:
+        uploaded.name = safe_storage_name
+    except Exception:
+        pass
 
     # Apply media upload quality setting
     my_settings = UserSettings.get_for_user(request.user)
@@ -1070,8 +1079,8 @@ def upload_file(request):
             sender=request.user,
             message='',
             message_type=message_type,
-            original_filename=file_name,
-            file_name=file_name,
+            original_filename=display_file_name,
+            file_name=display_file_name,
             mime_type=mime_type,
             file=uploaded,
             is_view_once=is_view_once,
@@ -1089,7 +1098,7 @@ def upload_file(request):
                 'group_id': group.id,
                 'message': '',
                 'message_type': msg.message_type,
-                'original_filename': msg.file_name,
+                'original_filename': msg.original_filename or msg.file_name,
                 'mime_type': msg.mime_type,
                 'timestamp': msg.timestamp.isoformat(),
                 'file_id': msg.id,
@@ -1131,8 +1140,8 @@ def upload_file(request):
             receiver=receiver,
             message='',
             message_type=message_type,
-            original_filename=file_name,
-            file_name=file_name,
+            original_filename=display_file_name,
+            file_name=display_file_name,
             mime_type=mime_type,
             file=uploaded,
             is_delivered=is_self_chat,
@@ -1155,7 +1164,7 @@ def upload_file(request):
         'sender': request.user.username,
         'receiver': receiver_username,
         'message_type': msg.message_type,
-        'original_filename': msg.file_name,
+        'original_filename': msg.original_filename or msg.file_name,
         'mime_type': msg.mime_type,
         'timestamp': msg.timestamp.isoformat(),
         'has_file': True,
@@ -1214,10 +1223,25 @@ def download_file(request, file_id):
             return JsonResponse({'error': 'No file stored for this message.'}, status=404)
 
         # ── Resolve Display Filename & MIME ─────────────────────────
+        from urllib.parse import quote
         raw_name = getattr(msg.file, 'name', '') or ''
-        fallback_name = msg.file_name or msg.original_filename or 'sdh_file'
-        safe_filename = os.path.basename(raw_name).replace('"', '').replace('\r', '').replace('\n', '') if raw_name else fallback_name
+        fallback_name = msg.original_filename or msg.file_name or (os.path.basename(raw_name) if raw_name else '') or 'sdh_file'
         safe_display_name = fallback_name.replace('\r', '').replace('\n', '').replace('"', '')
+        ascii_raw = safe_display_name.encode('ascii', 'ignore').decode('ascii').strip()
+        ascii_stem, ascii_ext = os.path.splitext(ascii_raw)
+        ascii_fallback = ascii_raw if ascii_stem.strip('. ') else f"sdh_file{ascii_ext or os.path.splitext(safe_display_name)[1]}"
+
+        def _apply_download_headers(resp_obj):
+            encoded_name = quote(safe_display_name, safe='')
+            resp_obj['Content-Disposition'] = f'inline; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_name}'
+            resp_obj['X-Content-Type-Options'] = 'nosniff'
+            resp_obj['X-SDH-Original-Mime'] = content_type
+            resp_obj['X-SDH-File-Name'] = quote(safe_display_name, safe=" ._-()[]")
+            resp_obj['Access-Control-Allow-Origin'] = '*'
+            resp_obj['Access-Control-Expose-Headers'] = (
+                'Content-Disposition, Content-Type, X-SDH-Original-Mime, X-SDH-File-Name'
+            )
+            return resp_obj
 
         content_type = (msg.mime_type or '').strip()
         if not content_type or content_type == 'application/octet-stream':
@@ -1296,8 +1320,10 @@ def download_file(request, file_id):
                 for sname in search_names:
                     candidate_paths.append(os.path.join(sdir, sname))
                     candidate_paths.append(os.path.join(sdir, 'files', os.path.basename(sname)))
+                    candidate_paths.append(os.path.join(sdir, 'group_files', os.path.basename(sname)))
                     candidate_paths.append(os.path.join(sdir, 'media', os.path.basename(sname)))
                     candidate_paths.append(os.path.join(sdir, 'media', 'files', os.path.basename(sname)))
+                    candidate_paths.append(os.path.join(sdir, 'media', 'group_files', os.path.basename(sname)))
 
             for cp in candidate_paths:
                 try:
@@ -1309,53 +1335,193 @@ def download_file(request, file_id):
 
         # Strategy 4: Remote Storage (Cloudinary, S3, CDN)
         if not file_handle:
+            from urllib.parse import urlparse, unquote
             from django.conf import settings
-            cloud_name = getattr(settings, '_CLOUDINARY_CLOUD_NAME', '') or ''
-            api_key = getattr(settings, '_CLOUDINARY_API_KEY', '') or ''
-            api_secret = getattr(settings, '_CLOUDINARY_API_SECRET', '') or ''
+
+            c_storage = getattr(settings, 'CLOUDINARY_STORAGE', {}) or {}
+            cloud_name = getattr(settings, '_CLOUDINARY_CLOUD_NAME', '') or c_storage.get('CLOUD_NAME', '') or ''
+            api_key = getattr(settings, '_CLOUDINARY_API_KEY', '') or c_storage.get('API_KEY', '') or ''
+            api_secret = getattr(settings, '_CLOUDINARY_API_SECRET', '') or c_storage.get('API_SECRET', '') or ''
 
             remote_urls = []
+            seen_urls = set()
+
+            def _add_url(u):
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    remote_urls.append(u)
+
+            url_res_type = None
+            url_deliv_type = None
+            extracted_pid = None
+
             if file_url and (file_url.startswith('http://') or file_url.startswith('https://')):
-                remote_urls.append(file_url)
-                if file_url.startswith('http://'):
-                    remote_urls.append('https://' + file_url[7:])
-                if '/image/upload/' in file_url:
-                    remote_urls.append(file_url.replace('/image/upload/', '/raw/upload/'))
-                    if file_url.startswith('http://'):
-                        remote_urls.append(('https://' + file_url[7:]).replace('/image/upload/', '/raw/upload/'))
-                if '/raw/upload/' in file_url:
-                    remote_urls.append(file_url.replace('/raw/upload/', '/image/upload/'))
+                https_url = ('https://' + file_url[7:]) if file_url.startswith('http://') else file_url
+                try:
+                    parsed_path = urlparse(https_url).path or ''
+                    m_cld = re.search(
+                        r'/(image|video|raw)/(upload|private|authenticated)/(?:s--[^/]+--/)?(?:v\d+/)?(.+)$',
+                        parsed_path,
+                    )
+                    if m_cld:
+                        url_res_type, url_deliv_type, extracted_pid = m_cld.group(1), m_cld.group(2), m_cld.group(3)
+                except Exception:
+                    pass
 
-            if raw_name and cloud_name:
-                clean_name = raw_name.replace('\\', '/')
-                base_clean = os.path.basename(clean_name)
-                for res_type in ('raw', 'image'):
-                    for pvar in (clean_name, f'files/{base_clean}', base_clean):
-                        u = f'https://res.cloudinary.com/{cloud_name}/{res_type}/upload/{pvar}'
-                        if u not in remote_urls:
-                            remote_urls.append(u)
+            clean_name = raw_name.replace('\\', '/').lstrip('/') if raw_name else ''
+            base_clean = os.path.basename(clean_name) if clean_name else ''
+            ext_src = clean_name or safe_display_name
+            file_ext = (ext_src.rsplit('.', 1)[-1] if '.' in ext_src else '').lower()
 
-                if api_key and api_secret:
-                    try:
-                        import cloudinary.utils
-                        for rt in ('raw', 'image'):
-                            for idvar in (clean_name, f'files/{base_clean}', base_clean):
+            prefixed_name = None
+            if clean_name and hasattr(msg.file, 'storage') and hasattr(msg.file.storage, '_prepend_prefix'):
+                try:
+                    prefixed_name = str(msg.file.storage._prepend_prefix(clean_name) or '').replace('\\', '/').lstrip('/')
+                except Exception:
+                    prefixed_name = None
+
+            candidate_pids = []
+            seen_pids = set()
+
+            def _add_pid(pid):
+                if pid:
+                    norm = pid.replace('\\', '/').lstrip('/')
+                    if norm and norm not in seen_pids:
+                        seen_pids.add(norm)
+                        candidate_pids.append(norm)
+
+            if extracted_pid:
+                _add_pid(extracted_pid)
+                decoded_pid = unquote(extracted_pid)
+                if decoded_pid != extracted_pid:
+                    _add_pid(decoded_pid)
+            _add_pid(prefixed_name)
+            if clean_name:
+                _add_pid(f'media/{clean_name}')
+                _add_pid(clean_name)
+            if base_clean:
+                _add_pid(f'media/files/{base_clean}')
+                _add_pid(f'files/{base_clean}')
+                _add_pid(f'media/group_files/{base_clean}')
+                _add_pid(f'group_files/{base_clean}')
+                _add_pid(base_clean)
+
+            res_types = []
+            for rt in (
+                [url_res_type] if url_res_type else []
+            ) + (
+                ['video', 'raw', 'image'] if msg.message_type == Message.MESSAGE_TYPE_VIDEO
+                else ['image', 'raw'] if msg.message_type == Message.MESSAGE_TYPE_IMAGE
+                else ['raw', 'image', 'video']
+            ):
+                if rt and rt not in res_types:
+                    res_types.append(rt)
+
+            deliv_types = []
+            for dt in ([url_deliv_type] if url_deliv_type else []) + ['upload', 'private', 'authenticated']:
+                if dt and dt not in deliv_types:
+                    deliv_types.append(dt)
+
+            # For PDFs / archives (often restricted on res.cloudinary.com CDN), prioritize authenticated
+            # private_download_url (api.cloudinary.com) alongside CDN & signed CDN URLs.
+            is_restricted_ext = file_ext in ('pdf', 'zip', 'rar', '7z')
+
+            def _append_cdn_candidates():
+                if file_url and (file_url.startswith('http://') or file_url.startswith('https://')):
+                    https_url = ('https://' + file_url[7:]) if file_url.startswith('http://') else file_url
+                    _add_url(https_url)
+                    _add_url(file_url)
+                    if '/image/upload/' in https_url:
+                        _add_url(https_url.replace('/image/upload/', '/raw/upload/'))
+                    if '/raw/upload/' in https_url:
+                        _add_url(https_url.replace('/raw/upload/', '/image/upload/'))
+                if cloud_name:
+                    for rt in res_types[:2]:
+                        for pid in candidate_pids[:4]:
+                            _add_url(f'https://res.cloudinary.com/{cloud_name}/{rt}/upload/{pid}')
+
+            def _append_authenticated_candidates():
+                if not (cloud_name and api_key and api_secret):
+                    return
+                try:
+                    import cloudinary
+                    import cloudinary.utils
+
+                    cloudinary.config(
+                        cloud_name=cloud_name,
+                        api_key=api_key,
+                        api_secret=api_secret,
+                        secure=True,
+                    )
+
+                    primary_pids = candidate_pids[:3]
+                    for rt in res_types:
+                        for dt in deliv_types[:2]:
+                            for pid in primary_pids:
+                                tail = pid.rsplit('/', 1)[-1]
+                                pid_no_ext = pid.rsplit('.', 1)[0] if (file_ext and tail.lower().endswith(f'.{file_ext}')) else pid
+
+                                # 1. Authenticated api.cloudinary.com download URL (bypasses CDN PDF/ZIP block)
+                                if rt == 'raw':
+                                    for p_arg, f_arg in (
+                                        (pid, ''),
+                                        (pid, file_ext),
+                                        (pid_no_ext, file_ext),
+                                    ):
+                                        if not p_arg:
+                                            continue
+                                        try:
+                                            dl_url = cloudinary.utils.private_download_url(
+                                                p_arg,
+                                                f_arg or '',
+                                                resource_type='raw',
+                                                type=dt,
+                                                attachment=False,
+                                            )
+                                            _add_url(dl_url)
+                                        except Exception:
+                                            pass
+                                elif file_ext:
+                                    try:
+                                        dl_url = cloudinary.utils.private_download_url(
+                                            pid_no_ext,
+                                            file_ext,
+                                            resource_type=rt,
+                                            type=dt,
+                                            attachment=False,
+                                        )
+                                        _add_url(dl_url)
+                                    except Exception:
+                                        pass
+
+                                # 2. Signed CDN URL fallback
                                 try:
                                     s_url, _ = cloudinary.utils.cloudinary_url(
-                                        idvar,
+                                        pid if rt == 'raw' else pid_no_ext,
+                                        format=None if rt == 'raw' else (file_ext or None),
                                         resource_type=rt,
+                                        type=dt,
                                         secure=True,
                                         sign_url=True,
                                     )
-                                    if s_url and s_url not in remote_urls:
-                                        remote_urls.append(s_url)
+                                    _add_url(s_url)
                                 except Exception:
                                     pass
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
+
+            if is_restricted_ext:
+                _append_authenticated_candidates()
+                _append_cdn_candidates()
+            else:
+                _append_cdn_candidates()
+                _append_authenticated_candidates()
 
             # Try streaming from candidate remote URLs
-            auth_creds = (api_key, api_secret) if (api_key and api_secret) else None
+            last_auth_status = None
+            last_cld_error = ''
+            saw_network_error = False
+
             for ru in remote_urls:
                 try:
                     import requests as req_lib
@@ -1365,37 +1531,46 @@ def download_file(request, file_id):
                         timeout=15,
                         headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Sandesh-FileStream/2.0'},
                     )
-                    if resp.status_code in (401, 403) and auth_creds:
-                        resp = req_lib.get(
-                            ru,
-                            stream=True,
-                            timeout=15,
-                            auth=auth_creds,
-                            headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Sandesh-FileStream/2.0'},
-                        )
-
                     if resp.status_code == 200:
                         from django.http import StreamingHttpResponse
+
+                        def _iter_remote_chunks(r):
+                            try:
+                                for chunk in r.iter_content(chunk_size=8192):
+                                    if chunk:
+                                        yield chunk
+                            finally:
+                                r.close()
+
                         response = StreamingHttpResponse(
-                            resp.iter_content(chunk_size=8192),
+                            _iter_remote_chunks(resp),
                             content_type=content_type,
                         )
-                        response['Content-Disposition'] = f'inline; filename="{safe_display_name}"'
-                        response['X-Content-Type-Options'] = 'nosniff'
-                        response['X-SDH-Original-Mime'] = content_type
-                        response['X-SDH-File-Name']     = safe_display_name
-                        response['Access-Control-Allow-Origin'] = '*'
-                        response['Access-Control-Expose-Headers'] = (
-                            'Content-Disposition, Content-Type, X-SDH-Original-Mime, X-SDH-File-Name'
-                        )
-                        return response
+                        return _apply_download_headers(response)
+
+                    if resp.status_code in (401, 403):
+                        last_auth_status = resp.status_code
+                        last_cld_error = resp.headers.get('x-cld-error', '') or last_cld_error
+                    resp.close()
                 except Exception:
+                    saw_network_error = True
                     continue
 
-            # Fallback to redirect if streaming failed but a remote URL exists
-            if remote_urls:
+            if last_auth_status in (401, 403):
+                detail = f' ({last_cld_error})' if last_cld_error else ''
+                return JsonResponse(
+                    {
+                        'error': (
+                            f'Cloud storage denied access to this file (HTTP {last_auth_status}{detail}). '
+                            'If using Cloudinary, ensure "Allow delivery of PDF and ZIP files" is enabled in Settings → Security.'
+                        )
+                    },
+                    status=403,
+                )
+
+            # Only redirect if the server had a network failure (never redirect into a known 401/403)
+            if remote_urls and saw_network_error:
                 from django.shortcuts import redirect
-                # Prioritize signed URLs if available
                 signed_urls = [u for u in remote_urls if 'signature=' in u]
                 target_url = signed_urls[0] if signed_urls else remote_urls[0]
                 return redirect(target_url)
@@ -1409,15 +1584,7 @@ def download_file(request, file_id):
             content_type=content_type,
             as_attachment=False,
         )
-        response['Content-Disposition'] = f'inline; filename="{safe_display_name}"'
-        response['X-Content-Type-Options'] = 'nosniff'
-        response['X-SDH-Original-Mime'] = content_type
-        response['X-SDH-File-Name']     = safe_display_name
-        response['Access-Control-Allow-Origin'] = '*'
-        response['Access-Control-Expose-Headers'] = (
-            'Content-Disposition, Content-Type, X-SDH-Original-Mime, X-SDH-File-Name'
-        )
-        return response
+        return _apply_download_headers(response)
 
     except Exception as exc:
         import traceback
@@ -4248,7 +4415,7 @@ def chat_media_api(request):
             except Exception:
                 file_size = 0
 
-            filename = msg.file_name or msg.original_filename or os.path.basename(msg.file.name)
+            filename = msg.original_filename or msg.file_name or os.path.basename(msg.file.name)
             mime = (msg.mime_type or '').lower()
             mtype = (msg.message_type or '').lower()
             file_url = f"/messaging/download-file/{msg.id}/"
@@ -4492,7 +4659,7 @@ def starred_messages_api(request):
         else:
             content = getattr(m, 'message', '')
 
-        filename = getattr(m, 'file_name', '') or getattr(m, 'original_filename', '')
+        filename = getattr(m, 'original_filename', '') or getattr(m, 'file_name', '')
         file_url = f"/messaging/download-file/{m.id}/" if getattr(m, 'file', None) else ''
 
         starred_list.append({

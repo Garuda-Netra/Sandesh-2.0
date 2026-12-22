@@ -2938,10 +2938,10 @@ SDH.Chat = (() => {
     bubble.dataset.isStarred = isStarred ? '1' : '0';
     if (timestamp) bubble.dataset.timestamp = String(timestamp);
     if (content) bubble.dataset.rawText = String(content);
-    bubble.className = `flex ${isFromMe ? 'justify-end' : 'justify-start'} items-center gap-1.5 px-1 mb-1.5 animate-msg-appear group/msg`;
+    bubble.className = `flex ${isFromMe ? 'justify-end' : 'justify-start'} items-center gap-1.5 px-1 mb-1.5 animate-msg-appear group/msg min-w-0 max-w-full`;
     bubble.innerHTML = `
         ${isFromMe ? menuHtml : ''}
-        <div class="max-w-[85%] sm:max-w-[72%] space-y-0.5 ${isFromMe ? 'flex flex-col items-end' : 'flex flex-col items-start'}">
+        <div class="max-w-[85%] sm:max-w-[72%] min-w-0 space-y-0.5 ${isFromMe ? 'flex flex-col items-end' : 'flex flex-col items-start'}">
           ${!isFromMe
         ? `<p class="text-[11px] font-semibold text-divine-muted/70 pl-1 mb-0.5">${escapeHtml(sender)}</p>`
         : ''}
@@ -3075,7 +3075,7 @@ SDH.Chat = (() => {
     if (messageType === 'image') {
       if (fileData) {
         return `
-            <div class="media-msg w-auto max-w-[280px] sm:max-w-[340px] flex flex-col box-border">
+            <div class="media-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
               <div class="relative group/img overflow-hidden rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border cursor-pointer select-none"
                    onclick="SDH.MediaViewer?.open({fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType || 'image/jpeg')}',messageType:'image',src:'${fileData}'})">
                 <img src="${fileData}"
@@ -3107,7 +3107,7 @@ SDH.Chat = (() => {
         }
 
         return `
-            <div class="media-msg w-auto max-w-[280px] sm:max-w-[340px] flex flex-col box-border">
+            <div class="media-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
               <div class="relative group/img overflow-hidden rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border cursor-pointer select-none"
                    onclick="SDH.MediaViewer?.open({fileId:${fid},fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType || 'image/jpeg')}',messageType:'image',imgEl:this.querySelector('img')})">
                 <img src="" data-file-id="${fid}"
@@ -3135,7 +3135,7 @@ SDH.Chat = (() => {
             </div>`;
       }
       return `
-          <div class="media-msg w-auto max-w-[280px] sm:max-w-[340px] flex flex-col box-border">
+          <div class="media-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
             <div class="relative overflow-hidden rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border cursor-pointer"
                  onclick="const img=this.querySelector('img'); if(img && img.src && img.src!=='#') SDH.MediaViewer?.open({fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType)}',messageType:'image',src:img.src});">
               <img src="#" data-mime="${_esc(mimeType)}"
@@ -3149,7 +3149,7 @@ SDH.Chat = (() => {
     if (messageType === 'video') {
       if (fileData) {
         return `
-            <div class="media-msg file-msg w-auto max-w-[280px] sm:max-w-[340px] flex flex-col box-border">
+            <div class="media-msg file-msg w-auto max-w-[min(280px,100%)] sm:max-w-[340px] min-w-0 flex flex-col box-border">
               <div class="relative overflow-hidden rounded-2xl bg-black/10 dark:bg-white/5 border border-black/10 dark:border-white/15 shadow-sm w-full box-border">
                 <video src="${fileData}" controls class="w-full max-h-96 rounded-2xl object-contain block"></video>
               </div>
@@ -3158,7 +3158,7 @@ SDH.Chat = (() => {
       if (hasServerFile && fileId) {
         const fid = Number(fileId);
         return `
-            <div class="media-msg file-msg w-[270px] sm:w-[320px] max-w-full">
+            <div class="media-msg file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
               <div class="group/vid flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-purple-500/50 dark:hover:border-purple-500/50
                           shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
@@ -3182,7 +3182,7 @@ SDH.Chat = (() => {
             </div>`;
       }
       return `
-          <div class="media-msg file-msg w-[270px] sm:w-[320px] max-w-full">
+          <div class="media-msg file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
             <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                         border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border">
               <span class="text-2xl select-none">🎬</span>
@@ -3196,14 +3196,14 @@ SDH.Chat = (() => {
 
     if (fileData) {
       return `
-          <div class="file-msg w-[270px] sm:w-[320px] max-w-full">
-            <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm">
+          <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
+            <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
               <div class="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 font-bold text-xs shadow-xs">FILE</div>
               <div class="min-w-0 flex-1">
                 <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">${escapeHtml(originalFilename)}</p>
                 <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Ready to save</p>
               </div>
-              <a href="${fileData}" download="${escapeHtml(originalFilename)}" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all">Save</a>
+              <a href="${fileData}" download="${escapeHtml(originalFilename)}" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all flex-shrink-0">Save</a>
             </div>
           </div>`;
     }
@@ -3216,7 +3216,7 @@ SDH.Chat = (() => {
 
       if (isPdf) {
         return `
-            <div class="file-msg w-[270px] sm:w-[320px] max-w-full">
+            <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
               <div class="group/pdf flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-rose-500/50 dark:hover:border-rose-500/50
                           shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
@@ -3242,7 +3242,7 @@ SDH.Chat = (() => {
 
       if (isAudio) {
         return `
-            <div class="file-msg w-[270px] sm:w-[320px] max-w-full">
+            <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
               <div class="group/aud flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-amber-500/50 dark:hover:border-amber-500/50
                           shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
@@ -3267,7 +3267,7 @@ SDH.Chat = (() => {
       }
 
       return `
-          <div class="file-msg w-[270px] sm:w-[320px] max-w-full">
+          <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
             <div class="group/doc flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                         border border-slate-200/80 dark:border-white/10 hover:border-blue-500/50 dark:hover:border-blue-500/50
                         shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
@@ -3291,7 +3291,7 @@ SDH.Chat = (() => {
           </div>`;
     }
     return `
-        <div class="file-msg w-[270px] sm:w-[320px] max-w-full">
+        <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
           <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border">
             <span class="text-2xl select-none">📄</span>
             <div class="min-w-0 flex-1">
@@ -4316,7 +4316,7 @@ SDH.Chat = (() => {
         : `<div class="w-5 h-5 rounded bg-divine-gold/20 text-divine-gold flex items-center justify-center flex-shrink-0">${_getFileIconSvg(f.type, f.name)}</div>`;
 
       chipsHtml += `
-        <div class="sdh-file-chip inline-flex items-center gap-2 max-w-[240px] sm:max-w-[280px] min-w-0 px-2.5 py-1.5 rounded-xl text-xs box-border" data-file-id="${item.id}">
+        <div class="sdh-file-chip inline-flex items-center gap-2 max-w-full sm:max-w-[280px] min-w-0 px-2.5 py-1.5 rounded-xl text-xs box-border" data-file-id="${item.id}">
           ${iconHtml}
           <div class="flex flex-col min-w-0 flex-1">
             <span class="sdh-file-chip-name truncate font-medium" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>

@@ -18,9 +18,13 @@ class SmartMediaCloudinaryStorage(MediaCloudinaryStorage):
         ext = (name_str.rsplit('.', 1)[-1] if '.' in name_str else '').lower()
         if ext in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'heic', 'heif', 'svg'):
             return RESOURCE_TYPES['IMAGE']
-        if ext in ('mp4', 'webm', 'ogg', 'mov', 'm4v', 'mkv'):
+        if ext in ('mp4', 'webm', 'ogg', 'ogv', 'mov', 'm4v', 'mkv'):
             return RESOURCE_TYPES['VIDEO']
-        if ext in ('pdf', 'doc', 'docx', 'txt', 'zip', 'tar', 'gz', 'mp3', 'wav', 'aac', 'm4a', 'flac'):
+        if ext in (
+            'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odp',
+            'txt', 'csv', 'zip', 'rar', '7z', 'tar', 'gz',
+            'mp3', 'wav', 'oga', 'aac', 'm4a', 'flac',
+        ):
             return RESOURCE_TYPES['RAW']
         # If name has no extension (e.g. Cloudinary public_id stored without extension):
         # Inspect folder/path hints:

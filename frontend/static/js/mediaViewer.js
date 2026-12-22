@@ -136,12 +136,29 @@ SDH.MediaViewer = (() => {
       throw new Error(errData.error || `Failed to load file (HTTP ${response.status})`);
     }
 
+    let resolvedName = fileName;
+    const headerName = response.headers.get('X-SDH-File-Name');
+    if (headerName && (!resolvedName || resolvedName === 'Media File' || resolvedName === 'media')) {
+      try {
+        resolvedName = decodeURIComponent(headerName);
+      } catch (_) {
+        resolvedName = headerName;
+      }
+      if (activeMedia && String(activeMedia.fileId) === String(fileId)) {
+        activeMedia.fileName = resolvedName;
+        if (titleEl) {
+          titleEl.textContent = resolvedName;
+          titleEl.title = resolvedName;
+        }
+      }
+    }
+
     const rawBlob = await response.blob();
     const finalBlob = new Blob([await rawBlob.arrayBuffer()], {
       type: mimeType || rawBlob.type || 'application/octet-stream',
     });
 
-    return cacheBlob(fileId, finalBlob, mimeType, fileName);
+    return cacheBlob(fileId, finalBlob, mimeType, resolvedName);
   }
 
   // ── Zoom & Pan Logic for Images ───────────────────────────────────────────
@@ -440,8 +457,8 @@ SDH.MediaViewer = (() => {
                   class="w-full flex-1 border-0 block"
                   title="${_escape(fileName)}">
           </iframe>
-          <div class="p-2.5 bg-[#0f0f13] border-t border-white/10 text-center text-xs text-white/70 flex items-center justify-between px-4 flex-shrink-0">
-            <span class="truncate mr-3 font-mono text-white/80 text-xs">${_escape(fileName)}</span>
+          <div class="p-2.5 bg-[#0f0f13] border-t border-white/10 text-center text-xs text-white/70 flex items-center justify-between gap-2 px-3 sm:px-4 flex-shrink-0 min-w-0">
+            <span class="flex-1 min-w-0 truncate text-left font-mono text-white/80 text-xs" title="${_escape(fileName)}">${_escape(fileName)}</span>
             <div class="flex items-center gap-2 flex-shrink-0">
               <a href="${blobUrl}" target="_blank" rel="noopener noreferrer"
                  class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-all">
@@ -463,7 +480,7 @@ SDH.MediaViewer = (() => {
           <div class="w-24 h-24 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-4xl mb-5 animate-pulse shadow-lg shadow-amber-500/10">
             🎵
           </div>
-          <h4 class="text-base font-bold text-white mb-1.5 truncate max-w-xs" title="${_escape(fileName)}">${_escape(fileName)}</h4>
+          <h4 class="text-base font-bold text-white mb-1.5 truncate w-full max-w-full px-1" title="${_escape(fileName)}">${_escape(fileName)}</h4>
           <p class="text-xs text-white/50 mb-6">Audio Player</p>
           <audio id="mpAudio" controls autoplay class="w-full rounded-xl outline-none" src="${blobUrl}"></audio>
         </div>`;
@@ -477,11 +494,11 @@ SDH.MediaViewer = (() => {
         .then(text => {
           containerEl.innerHTML = `
             <div class="w-[95vw] max-w-4xl max-h-[82vh] flex flex-col bg-[#0f0f13] border border-white/15 rounded-2xl overflow-hidden shadow-2xl text-left animate-scale-in">
-              <div class="flex items-center justify-between px-4 py-3 bg-black/40 border-b border-white/10">
-                <span class="text-xs font-mono text-white/70 truncate">${_escape(fileName)}</span>
+              <div class="flex items-center justify-between gap-2 px-4 py-3 bg-black/40 border-b border-white/10 min-w-0">
+                <span class="flex-1 min-w-0 text-xs font-mono text-white/70 truncate" title="${_escape(fileName)}">${_escape(fileName)}</span>
                 <button type="button"
                         onclick="navigator.clipboard.writeText(document.getElementById('mpTextContent').textContent); if(window.SDH?.Chat?.showToast) SDH.Chat.showToast('Copied to clipboard', 'success');"
-                        class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-all">
+                        class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-all flex-shrink-0">
                   Copy Text
                 </button>
               </div>
@@ -502,7 +519,7 @@ SDH.MediaViewer = (() => {
         <div class="w-24 h-24 rounded-2xl bg-divine-gold/15 border border-divine-gold/30 flex items-center justify-center text-5xl mb-5 shadow-lg shadow-divine-gold/10">
           📦
         </div>
-        <h4 class="text-base font-bold text-white mb-2 truncate max-w-xs" title="${_escape(fileName)}">${_escape(fileName)}</h4>
+        <h4 class="text-base font-bold text-white mb-2 truncate w-full max-w-full px-1" title="${_escape(fileName)}">${_escape(fileName)}</h4>
         <p class="text-xs text-white/50 mb-7 leading-relaxed">Direct browser preview is not supported for this file type. You can download and open it with your device.</p>
         <button type="button" onclick="SDH.MediaViewer.downloadCurrent()" class="sdh-liquid-btn btn-primary px-6 py-2.5 flex items-center gap-2">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -591,8 +608,9 @@ SDH.MediaViewer = (() => {
 
   function openInNewTab() {
     if (!activeMedia) return;
-    const { blobUrl, fileId } = activeMedia;
-    const targetUrl = blobUrl || _downloadUrl(fileId);
+    const { blobUrl, fileId, isViewOnce } = activeMedia;
+    // Prefer authenticated download URL (carries Content-Disposition filename) over anonymous blob: UUID
+    const targetUrl = (fileId && !isViewOnce) ? _downloadUrl(fileId) : (blobUrl || _downloadUrl(fileId));
     if (targetUrl) {
       window.open(targetUrl, '_blank', 'noopener,noreferrer');
     }

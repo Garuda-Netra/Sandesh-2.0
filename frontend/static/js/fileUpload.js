@@ -201,23 +201,35 @@ SDH.FileUpload = (() => {
 
     try {
       let blob;
+      let resolvedName = fileName;
       const cached = window.SDH?.MediaViewer?.getCachedBlob?.(messageId);
       if (cached?.blob) {
         blob = cached.blob;
+        if (!resolvedName || resolvedName === 'media' || resolvedName === 'sdh_file') {
+          resolvedName = cached.fileName || resolvedName;
+        }
       } else {
         const response = await fetch(_downloadUrl(messageId), { credentials: 'same-origin' });
         if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}).`);
+        const headerName = response.headers.get('X-SDH-File-Name');
+        if (headerName && (!resolvedName || resolvedName === 'media' || resolvedName === 'sdh_file')) {
+          try {
+            resolvedName = decodeURIComponent(headerName);
+          } catch (_) {
+            resolvedName = headerName;
+          }
+        }
         const rawBlob = await response.blob();
         blob = new Blob([await rawBlob.arrayBuffer()], { type: mimeType || 'application/octet-stream' });
         if (window.SDH?.MediaViewer?.cacheBlob) {
-          window.SDH.MediaViewer.cacheBlob(messageId, blob, mimeType, fileName);
+          window.SDH.MediaViewer.cacheBlob(messageId, blob, mimeType, resolvedName);
         }
       }
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href     = url;
-      a.download = fileName || 'sdh_file';
+      a.download = resolvedName || 'sdh_file';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

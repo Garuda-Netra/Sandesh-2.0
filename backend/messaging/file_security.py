@@ -139,6 +139,41 @@ def sanitize_filename(filename: str, default_name: str = "file") -> str:
     return f"{stem}{ext}" if ext else stem
 
 
+def sanitize_display_filename(filename: str, default_name: str = "file") -> str:
+    """
+    Preserves human-readable original filenames (spaces, parentheses, Unicode)
+    while stripping path traversal, control/bidi characters, and OS-unsafe characters.
+    """
+    if not filename:
+        return default_name
+
+    # Strip any directory segments across POSIX and Windows separators
+    normalized_sep = str(filename).replace('\\', '/')
+    base = normalized_sep.rsplit('/', 1)[-1].strip()
+
+    # Strip null bytes, control characters, and Unicode Bidi/RTL overrides
+    base = re.sub(r'[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', base)
+
+    # Strip characters unsafe in HTTP headers or cross-OS filenames
+    base = re.sub(r'["\'<>:*?|/\\]', '', base)
+    base = re.sub(r'\s+', ' ', base).strip('. ')
+    if not base:
+        return default_name
+
+    stem, ext = os.path.splitext(base)
+    stem = stem.strip('. ')
+    ext = ext.lower()
+
+    if not stem:
+        stem = default_name
+    if stem.upper() in _WINDOWS_RESERVED_NAMES:
+        stem = f"file_{stem}"
+    if len(stem) > 120:
+        stem = stem[:120].rstrip()
+
+    return f"{stem}{ext}" if ext else stem
+
+
 def _check_dangerous_extensions(filename: str) -> None:
     """
     Inspects all dot-separated components of a filename to block double extensions
@@ -284,7 +319,7 @@ def _verify_plain_text(file_obj) -> None:
         file_obj.seek(pos)
 
 
-def validate_uploaded_file(uploaded_file, allowed_categories=None, max_size=5 * 1024 * 1024) -> dict:
+def validate_uploaded_file(uploaded_file, allowed_categories=None, max_size=5 * 1024 * 1024, preferred_name=None) -> dict:
     """
     Comprehensive file security validator.
 
@@ -293,10 +328,12 @@ def validate_uploaded_file(uploaded_file, allowed_categories=None, max_size=5 * 
         allowed_categories: Optional tuple/list of allowed categories:
                             ('image', 'video', 'audio', 'document', 'archive', 'text')
         max_size: Maximum allowed file size in bytes (default: 5 MB).
+        preferred_name: Optional original filename supplied via form metadata.
 
     Returns:
         dict: {
             'safe_filename': str,
+            'display_filename': str,
             'mime_type': str,
             'category': str,
             'extension': str,
@@ -324,13 +361,21 @@ def validate_uploaded_file(uploaded_file, allowed_categories=None, max_size=5 * 
         raise ValidationError(f"File size exceeds the {max_mb:.1f} MB limit ({size} bytes).")
 
     # 2. Filename sanitization & double extension check
-    raw_name = getattr(uploaded_file, 'name', '') or 'upload.dat'
+    uploaded_raw_name = getattr(uploaded_file, 'name', '') or ''
+    raw_name = (preferred_name or '').strip() or uploaded_raw_name or 'upload.dat'
+    if uploaded_raw_name:
+        _check_dangerous_extensions(uploaded_raw_name)
     _check_dangerous_extensions(raw_name)
     safe_name = sanitize_filename(raw_name)
+    display_name = sanitize_display_filename(raw_name)
 
     ext = safe_name.split('.')[-1].lower() if '.' in safe_name else ''
     if not ext or ext not in ALLOWED_FILE_TYPES:
         raise ValidationError(f"File extension '.{ext}' is not supported.")
+
+    disp_stem, disp_ext = os.path.splitext(display_name)
+    if disp_ext.lstrip('.').lower() != ext:
+        display_name = f"{disp_stem or 'file'}.{ext}"
 
     expected_mime, expected_category = ALLOWED_FILE_TYPES[ext]
 
@@ -395,6 +440,7 @@ def validate_uploaded_file(uploaded_file, allowed_categories=None, max_size=5 * 
 
     return {
         'safe_filename': safe_name,
+        'display_filename': display_name,
         'mime_type': verified_mime,
         'category': verified_category,
         'extension': ext,

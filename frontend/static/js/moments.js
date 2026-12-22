@@ -16,6 +16,15 @@ SDH.Moments = (function() {
     let countdownTimer = null;
     let isEditingCaption = false;
 
+    // Floating background upload state
+    const MU_RING_CIRCUMFERENCE = 2 * Math.PI * 23;
+    const MAX_MOMENT_MEDIA_BYTES = 15 * 1024 * 1024;
+    const MAX_MOMENT_AUDIO_BYTES = 5 * 1024 * 1024;
+    let activeUploadXhr = null;
+    let activeUploadPayload = null;
+    let floatAutoCloseTimer = null;
+    let floatObserversBound = false;
+
     // Keep track of viewed moments in localStorage
     let viewedMomentsKey = 'sdh_viewed_moments';
     let viewedMoments = {};
@@ -351,17 +360,39 @@ SDH.Moments = (function() {
 
     // ─── UPLOAD MODAL ─────────────────────────────────────────────────────────
 
-    function showUploadModal() {
-        document.getElementById('momentUploadModal').classList.remove('hidden');
-        document.getElementById('muType').value = 'image';
-        document.getElementById('muSongFile').value = '';
+    function _resetUploadFormFields() {
+        const typeEl = document.getElementById('muType');
+        const songEl = document.getElementById('muSongFile');
+        const captionEl = document.getElementById('muCaption');
+        const textEl = document.getElementById('muTextContent');
+        if (typeEl) typeEl.value = 'image';
+        if (songEl) songEl.value = '';
+        if (captionEl) captionEl.value = '';
+        if (textEl) textEl.value = '';
         clearMediaSelection();
+        clearSoundtrackFile();
         clearSpotifySelection();
         setSoundtrackMode('upload');
         toggleUploadFields();
         uploadPrivacyType = privacySettings.privacy_type;
         uploadCustomUserIds = [...privacySettings.custom_user_ids];
         updateUploadPrivacyBadge();
+    }
+
+    function showUploadModal() {
+        if (activeUploadXhr) {
+            window.SDH?.Chat?.showToast?.('A moment is already uploading in the background.', 'info');
+            const popup = document.getElementById('momentUploadFloatingPopup');
+            if (popup && !popup.classList.contains('hidden')) {
+                popup.classList.remove('mu-float-enter');
+                void popup.offsetWidth;
+                popup.classList.add('mu-float-enter');
+            }
+            return;
+        }
+        dismissFloatingUpload();
+        _resetUploadFormFields();
+        document.getElementById('momentUploadModal').classList.remove('hidden');
         _initMentionInputs();
     }
 
@@ -394,6 +425,7 @@ SDH.Moments = (function() {
         const img = document.getElementById('muPreviewImg');
         const vid = document.getElementById('muPreviewVid');
         const nameEl = document.getElementById('muPreviewFileName');
+        const selectedLabelEl = document.getElementById('muSelectedFileLabel');
         const durationBadge = document.getElementById('muPreviewDurationBadge');
         const typeBadge = document.getElementById('muPreviewTypeBadge');
         const infoEl = document.getElementById('muPreviewInfo');
@@ -403,7 +435,16 @@ SDH.Moments = (function() {
             return;
         }
 
-        if (nameEl) nameEl.innerText = file.name;
+        if (selectedLabelEl) {
+            selectedLabelEl.textContent = file.name;
+            selectedLabelEl.title = file.name;
+            selectedLabelEl.classList.remove('text-divine-muted');
+            selectedLabelEl.classList.add('text-divine-text', 'font-medium');
+        }
+        if (nameEl) {
+            nameEl.innerText = file.name;
+            nameEl.title = file.name;
+        }
         if (img) { img.classList.add('hidden'); img.src = ''; }
         if (vid) { vid.classList.add('hidden'); vid.src = ''; }
 
@@ -433,6 +474,13 @@ SDH.Moments = (function() {
     function clearMediaSelection() {
         const fileInput = document.getElementById('muFile');
         if (fileInput) fileInput.value = '';
+        const selectedLabelEl = document.getElementById('muSelectedFileLabel');
+        if (selectedLabelEl) {
+            selectedLabelEl.textContent = 'No file chosen';
+            selectedLabelEl.title = 'No file chosen';
+            selectedLabelEl.classList.add('text-divine-muted');
+            selectedLabelEl.classList.remove('text-divine-text', 'font-medium');
+        }
         const previewBox = document.getElementById('muMediaPreviewBox');
         if (previewBox) previewBox.classList.add('hidden');
         const img = document.getElementById('muPreviewImg');
@@ -553,88 +601,431 @@ SDH.Moments = (function() {
         updateSoundtrackFile(input);
     }
 
-    async function uploadMoment() {
-        const btn = document.getElementById('muSubmitBtn');
-        btn.disabled = true;
-        btn.innerText = 'Sharing...';
+    function _formatUploadBytes(bytes) {
+        if (!bytes || bytes <= 0) return '0 B';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function _notifyUploadWarning(message) {
+        if (window.SDH?.Chat?.showToast) {
+            window.SDH.Chat.showToast(message, 'warning');
+        } else {
+            alert(message);
+        }
+    }
+
+    function _revokeUploadPreviewUrl(payload) {
+        if (payload && payload.previewUrl) {
+            try {
+                URL.revokeObjectURL(payload.previewUrl);
+            } catch (_) {}
+            payload.previewUrl = null;
+        }
+    }
+
+    function _positionFloatingUploadPopup() {
+        const popup = document.getElementById('momentUploadFloatingPopup');
+        if (!popup || popup.classList.contains('hidden')) return;
+
+        const inputBar = document.getElementById('inputBar');
+        const isMobile = window.innerWidth < 640;
+        let bottomPx = isMobile ? 16 : 24;
+
+        if (inputBar && !inputBar.classList.contains('hidden')) {
+            const rect = inputBar.getBoundingClientRect();
+            if (rect.height > 0 && rect.top < window.innerHeight) {
+                bottomPx = Math.max(bottomPx, Math.round(window.innerHeight - rect.top + 12));
+            }
+        }
+
+        const popupHeight = popup.offsetHeight || 76;
+        const maxBottom = Math.max(16, window.innerHeight - popupHeight - 68);
+        popup.style.bottom = `${Math.min(bottomPx, maxBottom)}px`;
+    }
+
+    function _bindFloatingPositionObservers() {
+        if (floatObserversBound) return;
+        floatObserversBound = true;
+
+        window.addEventListener('resize', _positionFloatingUploadPopup, { passive: true });
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', _positionFloatingUploadPopup, { passive: true });
+        }
+
+        const inputBar = document.getElementById('inputBar');
+        if (inputBar) {
+            if (typeof ResizeObserver !== 'undefined') {
+                const ro = new ResizeObserver(() => _positionFloatingUploadPopup());
+                ro.observe(inputBar);
+            }
+            if (typeof MutationObserver !== 'undefined') {
+                const mo = new MutationObserver(() => _positionFloatingUploadPopup());
+                mo.observe(inputBar, { attributes: true, attributeFilter: ['class', 'style'] });
+            }
+        }
+    }
+
+    function _setFloatingRingProgress(percent, mode = 'uploading') {
+        const pct = Math.max(0, Math.min(100, Math.round(percent || 0)));
+        const ringEl = document.getElementById('muFloatRingProgress');
+        const pctEl = document.getElementById('muFloatPercentText');
+        const okEl = document.getElementById('muFloatSuccessIcon');
+        const errEl = document.getElementById('muFloatErrorIcon');
+        const cardEl = document.querySelector('#momentUploadFloatingPopup .mu-float-card');
+
+        if (cardEl) {
+            cardEl.classList.toggle('is-success', mode === 'success');
+            cardEl.classList.toggle('is-error', mode === 'error');
+        }
+
+        if (ringEl) {
+            ringEl.classList.toggle('animate-pulse', mode === 'finalizing');
+            if (mode === 'success') {
+                ringEl.setAttribute('stroke', '#10b981');
+                ringEl.style.strokeDashoffset = '0';
+            } else if (mode === 'error') {
+                ringEl.setAttribute('stroke', '#ef4444');
+                ringEl.style.strokeDashoffset = '0';
+            } else {
+                ringEl.setAttribute('stroke', 'url(#muRingGrad)');
+                const offset = MU_RING_CIRCUMFERENCE * (1 - pct / 100);
+                ringEl.style.strokeDashoffset = offset.toFixed(2);
+            }
+        }
+
+        if (pctEl && okEl && errEl) {
+            if (mode === 'success') {
+                pctEl.classList.add('hidden');
+                errEl.classList.add('hidden');
+                okEl.classList.remove('hidden');
+            } else if (mode === 'error') {
+                pctEl.classList.add('hidden');
+                okEl.classList.add('hidden');
+                errEl.classList.remove('hidden');
+            } else {
+                okEl.classList.add('hidden');
+                errEl.classList.add('hidden');
+                pctEl.classList.remove('hidden');
+                pctEl.textContent = `${pct}%`;
+            }
+        }
+    }
+
+    function _renderFloatingUploadPreview(payload) {
+        const thumbBox = document.getElementById('muFloatThumbBox');
+        const imgEl = document.getElementById('muFloatThumbImg');
+        const vidEl = document.getElementById('muFloatThumbVid');
+        const txtEl = document.getElementById('muFloatThumbTextIcon');
+        if (!thumbBox || !imgEl || !vidEl || !txtEl) return;
+
+        imgEl.classList.add('hidden');
+        imgEl.removeAttribute('src');
+        vidEl.classList.add('hidden');
+        vidEl.removeAttribute('src');
+        txtEl.classList.add('hidden');
+        thumbBox.classList.remove('has-thumb');
+
+        if (payload.type === 'text') {
+            txtEl.classList.remove('hidden');
+            thumbBox.classList.add('has-thumb');
+        } else if (payload.previewUrl) {
+            if (payload.isVideo) {
+                vidEl.src = payload.previewUrl;
+                vidEl.classList.remove('hidden');
+            } else {
+                imgEl.src = payload.previewUrl;
+                imgEl.classList.remove('hidden');
+            }
+            thumbBox.classList.add('has-thumb');
+        }
+    }
+
+    function _showFloatingUploadPopup(payload) {
+        if (floatAutoCloseTimer) {
+            clearTimeout(floatAutoCloseTimer);
+            floatAutoCloseTimer = null;
+        }
+
+        const popup = document.getElementById('momentUploadFloatingPopup');
+        if (!popup) return;
+
+        const titleEl = document.getElementById('muFloatTitle');
+        const subEl = document.getElementById('muFloatSubtitle');
+        const sizeMetaEl = document.getElementById('muFloatSizeMeta');
+        const cancelBtn = document.getElementById('muFloatCancelBtn');
+        const closeBtn = document.getElementById('muFloatCloseBtn');
+        const errorActions = document.getElementById('muFloatErrorActions');
+
+        _renderFloatingUploadPreview(payload);
+        _setFloatingRingProgress(0, 'uploading');
+
+        if (titleEl) {
+            if (payload.type === 'video') titleEl.textContent = 'Uploading video...';
+            else if (payload.type === 'image') titleEl.textContent = 'Uploading photo...';
+            else titleEl.textContent = 'Sharing moment...';
+        }
+        if (subEl) {
+            subEl.classList.remove('whitespace-normal', 'break-words', 'line-clamp-2');
+            subEl.classList.add('truncate');
+            subEl.textContent = payload.labelName;
+            subEl.title = payload.labelName;
+        }
+        if (sizeMetaEl) {
+            if (payload.totalBytes > 0) {
+                sizeMetaEl.textContent = `• 0 B / ${_formatUploadBytes(payload.totalBytes)}`;
+                sizeMetaEl.classList.remove('hidden');
+            } else {
+                sizeMetaEl.textContent = '';
+                sizeMetaEl.classList.add('hidden');
+            }
+        }
+
+        cancelBtn?.classList.remove('hidden');
+        closeBtn?.classList.add('hidden');
+        errorActions?.classList.add('hidden');
+
+        popup.classList.remove('hidden', 'mu-float-enter');
+        void popup.offsetWidth;
+        popup.classList.add('mu-float-enter');
+
+        _bindFloatingPositionObservers();
+        _positionFloatingUploadPopup();
+    }
+
+    function _showFloatingUploadError(errText) {
+        const titleEl = document.getElementById('muFloatTitle');
+        const subEl = document.getElementById('muFloatSubtitle');
+        const sizeMetaEl = document.getElementById('muFloatSizeMeta');
+        const cancelBtn = document.getElementById('muFloatCancelBtn');
+        const closeBtn = document.getElementById('muFloatCloseBtn');
+        const errorActions = document.getElementById('muFloatErrorActions');
+
+        _setFloatingRingProgress(100, 'error');
+        if (titleEl) titleEl.textContent = 'Upload failed';
+        if (subEl) {
+            subEl.classList.remove('truncate');
+            subEl.classList.add('whitespace-normal', 'break-words', 'line-clamp-2');
+            subEl.textContent = errText || 'Could not share moment.';
+            subEl.title = subEl.textContent;
+        }
+        sizeMetaEl?.classList.add('hidden');
+        cancelBtn?.classList.add('hidden');
+        closeBtn?.classList.remove('hidden');
+        errorActions?.classList.remove('hidden');
+        _positionFloatingUploadPopup();
+    }
+
+    function dismissFloatingUpload() {
+        if (activeUploadXhr) return;
+        if (floatAutoCloseTimer) {
+            clearTimeout(floatAutoCloseTimer);
+            floatAutoCloseTimer = null;
+        }
+        const popup = document.getElementById('momentUploadFloatingPopup');
+        if (popup) popup.classList.add('hidden');
+        _revokeUploadPreviewUrl(activeUploadPayload);
+        activeUploadPayload = null;
+    }
+
+    function cancelActiveUpload() {
+        if (activeUploadXhr) {
+            activeUploadXhr.abort();
+        } else {
+            dismissFloatingUpload();
+        }
+    }
+
+    function retryLastUpload() {
+        if (activeUploadXhr || !activeUploadPayload) return;
+        _showFloatingUploadPopup(activeUploadPayload);
+        _startMomentUpload(activeUploadPayload);
+    }
+
+    function reopenUploadFromError() {
+        if (activeUploadXhr) return;
+        dismissFloatingUpload();
+        document.getElementById('momentUploadModal')?.classList.remove('hidden');
+    }
+
+    function _startMomentUpload(payload) {
+        const xhr = new XMLHttpRequest();
+        activeUploadXhr = xhr;
+
+        const titleEl = document.getElementById('muFloatTitle');
+        const subEl = document.getElementById('muFloatSubtitle');
+        const sizeMetaEl = document.getElementById('muFloatSizeMeta');
+        const cancelBtn = document.getElementById('muFloatCancelBtn');
+        const closeBtn = document.getElementById('muFloatCloseBtn');
+
+        xhr.open('POST', '/messaging/api/moments/upload/', true);
+        xhr.setRequestHeader('X-CSRFToken', window.SDH_DATA.csrfToken);
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+
+        xhr.upload.onprogress = function (e) {
+            if (!e.lengthComputable || e.total <= 0) return;
+            const rawPct = Math.round((e.loaded / e.total) * 100);
+            const displayPct = Math.min(99, Math.max(0, rawPct));
+            _setFloatingRingProgress(displayPct, 'uploading');
+            if (sizeMetaEl) {
+                sizeMetaEl.textContent = `• ${_formatUploadBytes(e.loaded)} / ${_formatUploadBytes(e.total)}`;
+                sizeMetaEl.classList.remove('hidden');
+            }
+        };
+
+        xhr.upload.onload = function () {
+            _setFloatingRingProgress(100, 'finalizing');
+            if (titleEl) titleEl.textContent = 'Finalizing moment...';
+            if (subEl) subEl.textContent = 'Saving to Moments...';
+            sizeMetaEl?.classList.add('hidden');
+            cancelBtn?.classList.add('hidden');
+        };
+
+        xhr.onload = function () {
+            activeUploadXhr = null;
+
+            if (xhr.status === 401 || (xhr.responseURL && xhr.responseURL.includes('/login/'))) {
+                _showFloatingUploadError('Session expired. Redirecting to login...');
+                setTimeout(() => {
+                    window.location.href = '/login/?next=' + encodeURIComponent(window.location.pathname);
+                }, 1200);
+                return;
+            }
+
+            let json = null;
+            try {
+                json = JSON.parse(xhr.responseText);
+            } catch (_) {}
+
+            if (xhr.status >= 200 && xhr.status < 300 && json && json.status === 'ok') {
+                _setFloatingRingProgress(100, 'success');
+                if (titleEl) titleEl.textContent = 'Moment shared! ✨';
+                if (subEl) subEl.textContent = 'Live in Moments';
+                sizeMetaEl?.classList.add('hidden');
+                cancelBtn?.classList.add('hidden');
+                closeBtn?.classList.remove('hidden');
+
+                handleNewMomentEvent(json.moment);
+                setTimeout(() => fetchMoments(), 2000);
+                _resetUploadFormFields();
+                _positionFloatingUploadPopup();
+
+                floatAutoCloseTimer = setTimeout(() => {
+                    dismissFloatingUpload();
+                }, 2000);
+            } else {
+                const errText = (json && json.error) || `Upload failed (${xhr.status || 'error'})`;
+                _showFloatingUploadError(errText);
+            }
+        };
+
+        xhr.onerror = function () {
+            activeUploadXhr = null;
+            _showFloatingUploadError('Network error. Check your connection.');
+        };
+
+        xhr.onabort = function () {
+            activeUploadXhr = null;
+            const popup = document.getElementById('momentUploadFloatingPopup');
+            if (popup) popup.classList.add('hidden');
+            _revokeUploadPreviewUrl(activeUploadPayload);
+            activeUploadPayload = null;
+            window.SDH?.Chat?.showToast?.('Moment upload cancelled.', 'info');
+        };
+
+        xhr.send(payload.formData);
+    }
+
+    function uploadMoment() {
+        if (activeUploadXhr) {
+            window.SDH?.Chat?.showToast?.('A moment upload is already in progress.', 'info');
+            return;
+        }
 
         const type = document.getElementById('muType').value;
         const caption = document.getElementById('muCaption').value;
         const textContent = document.getElementById('muTextContent').value;
         const fileInput = document.getElementById('muFile');
+        const songInput = document.getElementById('muSongFile');
+        const spotifyId = document.getElementById('muSpotifyId').value;
+        const spotifyInfo = document.getElementById('muSpotifyInfo').value;
+
+        const mediaFile = (fileInput && fileInput.files && fileInput.files[0]) || null;
+        const songFile = (songInput && songInput.files && songInput.files[0]) || null;
+
+        if (type === 'text') {
+            if (!textContent.trim()) {
+                _notifyUploadWarning('Please write some text for your moment.');
+                document.getElementById('muTextContent')?.focus();
+                return;
+            }
+        } else {
+            if (!mediaFile) {
+                _notifyUploadWarning('Please select a photo or video file first.');
+                return;
+            }
+            if (mediaFile.size > MAX_MOMENT_MEDIA_BYTES) {
+                _notifyUploadWarning('Media file exceeds the 15 MB limit.');
+                return;
+            }
+        }
+
+        if (songFile && songFile.size > MAX_MOMENT_AUDIO_BYTES) {
+            _notifyUploadWarning('Soundtrack file exceeds the 5 MB limit.');
+            return;
+        }
 
         const formData = new FormData();
         formData.append('moment_type', type);
         formData.append('caption', caption);
-        
+
         // Include status privacy settings
         const privacyType = uploadPrivacyType || privacySettings.privacy_type;
         const customIds = uploadCustomUserIds !== null ? uploadCustomUserIds : privacySettings.custom_user_ids;
         formData.append('privacy_type', privacyType);
         formData.append('privacy_user_ids', JSON.stringify(customIds));
-        
+
         if (type === 'text') {
             formData.append('text_content', textContent);
-        } else {
-            if (fileInput.files.length > 0) {
-                formData.append('media', fileInput.files[0]);
-            }
+        } else if (mediaFile) {
+            formData.append('media', mediaFile);
         }
 
-        const songInput = document.getElementById('muSongFile');
-        const spotifyId = document.getElementById('muSpotifyId').value;
-        const spotifyInfo = document.getElementById('muSpotifyInfo').value;
-        
-        if (songInput.files.length > 0) {
-            formData.append('song_file', songInput.files[0]);
+        if (songFile) {
+            formData.append('song_file', songFile);
         }
         if (spotifyId) {
             formData.append('spotify_track_id', spotifyId);
             formData.append('spotify_track_info', spotifyInfo);
         }
 
-        try {
-            const res = await fetch('/messaging/api/moments/upload/', {
-                method: 'POST',
-                headers: {
-                    'X-CSRFToken': window.SDH_DATA.csrfToken
-                },
-                body: formData
-            });
-            if (res.status === 401 || res.redirected) {
-                alert('Your session has expired. Please log in again.');
-                window.location.href = '/login/?next=' + encodeURIComponent(window.location.pathname);
-                return;
-            }
-            if (!res.ok) {
-                let errText = 'Upload failed';
-                try {
-                    const errJson = await res.json();
-                    errText = errJson.error || errText;
-                } catch (_) {}
-                alert(errText);
-                return;
-            }
-            const json = await res.json();
-            if (json.status === 'ok') {
-                document.getElementById('momentUploadModal').classList.add('hidden');
-                // The new moment will arrive via WS, but we can also handle it directly
-                handleNewMomentEvent(json.moment);
-                // Delay the full refresh so the upload response's valid media_url
-                // is not immediately overwritten by a server fetch that may still
-                // be syncing the file to storage (race condition fix).
-                setTimeout(() => fetchMoments(), 2000);
-                window.SDH?.Chat?.showToast?.('Story posted successfully! ✨', 'success');
-            } else {
-                alert(json.error || 'Upload failed');
-            }
-        } catch (e) {
-            console.error(e);
-            alert('Upload failed: ' + (e.message || 'Network error'));
-        } finally {
+        _revokeUploadPreviewUrl(activeUploadPayload);
+        const previewUrl = mediaFile ? URL.createObjectURL(mediaFile) : null;
+        const totalBytes = (mediaFile ? mediaFile.size : 0) + (songFile ? songFile.size : 0);
+        const labelName = mediaFile
+            ? mediaFile.name
+            : (textContent.trim().slice(0, 32) || 'Text moment');
+
+        activeUploadPayload = {
+            formData,
+            type,
+            labelName,
+            previewUrl,
+            isVideo: type === 'video' || !!(mediaFile && mediaFile.type.startsWith('video/')),
+            totalBytes
+        };
+
+        // Close modal immediately so the user can keep chatting while uploading
+        document.getElementById('momentUploadModal')?.classList.add('hidden');
+        const btn = document.getElementById('muSubmitBtn');
+        if (btn) {
             btn.disabled = false;
             btn.innerText = 'Share';
         }
+
+        _showFloatingUploadPopup(activeUploadPayload);
+        _startMomentUpload(activeUploadPayload);
     }
 
     // ─── VIEWER ───────────────────────────────────────────────────────────────
@@ -1306,6 +1697,10 @@ SDH.Moments = (function() {
         showUploadModal,
         toggleUploadFields,
         uploadMoment,
+        cancelActiveUpload,
+        dismissFloatingUpload,
+        retryLastUpload,
+        reopenUploadFromError,
         openViewer,
         closeViewer,
         nextMoment,

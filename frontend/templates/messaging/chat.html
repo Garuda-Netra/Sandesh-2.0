@@ -73,7 +73,7 @@
     display: inline-flex !important;
     align-items: center !important;
     gap: 0.5rem !important;
-    max-width: min(90vw, 320px) !important;
+    max-width: min(100%, 320px) !important;
     min-width: 0 !important;
     padding: 0.35rem 0.65rem !important;
     border-radius: 0.75rem !important;
@@ -167,6 +167,11 @@
   .file-msg {
     box-sizing: border-box !important;
     max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .msg-bubble {
+    min-width: 0 !important;
   }
 
   /* ═══════════════════════════════════════════════════════════════
@@ -3472,21 +3477,21 @@
 </div>
 
 <!-- Upload Modal -->
-<div id="momentUploadModal" class="hidden fixed inset-0 z-[80] flex items-center justify-center px-4"
+<div id="momentUploadModal" class="hidden fixed inset-0 z-[80] flex items-center justify-center px-3 sm:px-4"
   style="background:rgba(2,4,8,0.82);backdrop-filter:blur(8px);"
   onclick="if(event.target===this)this.classList.add('hidden')">
-  <div class="w-full max-w-sm bg-divine-card border border-divine-border rounded-2xl shadow-2xl p-6 animate-msg-appear">
-    <div class="flex items-center justify-between mb-4">
-      <h3 class="text-lg font-bold text-divine-gold">Share a Moment</h3>
+  <div class="w-full max-w-sm bg-divine-card border border-divine-border rounded-2xl shadow-2xl p-5 sm:p-6 animate-msg-appear overflow-x-hidden overflow-y-auto min-w-0 max-h-[90dvh] custom-scrollbar">
+    <div class="flex items-center justify-between gap-2 mb-4 min-w-0">
+      <h3 class="text-lg font-bold text-divine-gold truncate">Share a Moment</h3>
       <span
-        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 shadow-xs">
+        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 shadow-xs shrink-0">
         <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
         Status Update
       </span>
     </div>
 
-    <div class="space-y-4">
-      <div>
+    <div class="space-y-4 min-w-0">
+      <div class="min-w-0">
         <label class="block text-xs text-divine-muted mb-1 uppercase tracking-wider">Type</label>
         <select id="muType" onchange="SDH.Moments.toggleUploadFields()"
           class="w-full bg-divine-surface border border-divine-border rounded-xl px-3 py-2 text-divine-text text-sm focus:outline-none focus:border-divine-gold">
@@ -3496,17 +3501,26 @@
         </select>
       </div>
 
-      <div id="muMediaGroup">
-        <div class="flex items-center justify-between mb-1">
+      <div id="muMediaGroup" class="min-w-0">
+        <div class="flex items-center justify-between mb-1.5">
           <label class="block text-xs text-divine-muted uppercase tracking-wider">Media File</label>
         </div>
         <input type="file" id="muFile" accept="image/*,video/*" onchange="SDH.Moments.handleMediaSelection(this)"
-          class="w-full text-sm text-divine-text file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-divine-gold/10 file:text-divine-gold hover:file:bg-divine-gold/20 cursor-pointer" />
+          class="hidden" />
+        <div class="flex items-center gap-2.5 w-full min-w-0">
+          <label for="muFile"
+            class="shrink-0 py-2 px-4 rounded-full text-xs sm:text-sm font-semibold bg-divine-gold/10 text-divine-gold hover:bg-divine-gold/20 border border-divine-gold/25 cursor-pointer transition-colors select-none">
+            Choose File
+          </label>
+          <span id="muSelectedFileLabel"
+            class="flex-1 min-w-0 truncate text-xs sm:text-sm text-divine-muted"
+            title="No file chosen">No file chosen</span>
+        </div>
 
         <!-- Media Preview & 30s Duration Tag -->
         <div id="muMediaPreviewBox"
-          class="hidden mt-3 p-3 bg-divine-surface/90 border border-divine-gold/30 rounded-xl relative overflow-hidden transition-all">
-          <div class="flex items-center gap-3">
+          class="hidden mt-3 p-3 bg-divine-surface/90 border border-divine-gold/30 rounded-xl relative overflow-hidden transition-all w-full max-w-full min-w-0">
+          <div class="flex items-center gap-3 min-w-0">
             <div id="muPreviewThumbContainer"
               class="w-14 h-14 rounded-lg bg-black/60 overflow-hidden flex items-center justify-center border border-white/10 shrink-0">
               <img id="muPreviewImg" class="hidden w-full h-full object-cover" />
@@ -3519,7 +3533,7 @@
               <p id="muPreviewFileName" class="text-xs text-white/90 font-medium truncate"></p>
             </div>
             <button type="button" onclick="SDH.Moments.clearMediaSelection()"
-              class="text-zinc-400 hover:text-red-400 p-1.5 transition-colors" title="Remove file">
+              class="text-zinc-400 hover:text-red-400 p-1.5 transition-colors shrink-0" title="Remove file">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
               </svg>
@@ -3555,14 +3569,14 @@
         </div>
 
         <!-- Upload Mode -->
-        <div id="stUploadGroup" class="flex flex-col items-center">
+        <div id="stUploadGroup" class="flex flex-col items-center w-full min-w-0">
           <input type="file" id="muSongFile" accept="audio/*" class="hidden"
             onchange="SDH.Moments.updateSoundtrackFile(this)" />
           <div id="stSelectedFileContainer"
-            class="hidden flex items-center gap-2 mt-1 px-3 py-1.5 bg-divine-gold/10 border border-divine-gold/30 rounded-full">
-            <span id="stSelectedFileName" class="text-xs text-divine-gold font-medium truncate max-w-[150px]"></span>
+            class="hidden flex items-center gap-2 mt-1 px-3 py-1.5 bg-divine-gold/10 border border-divine-gold/30 rounded-full max-w-full min-w-0">
+            <span id="stSelectedFileName" class="text-xs text-divine-gold font-medium truncate min-w-0 max-w-[200px]"></span>
             <button onclick="SDH.Moments.clearSoundtrackFile()"
-              class="text-divine-gold/70 hover:text-red-400 text-sm font-bold">&times;</button>
+              class="text-divine-gold/70 hover:text-red-400 text-sm font-bold shrink-0">&times;</button>
           </div>
         </div>
 
@@ -3595,20 +3609,20 @@
 
       <!-- Moment Audience Bar -->
       <div id="muPrivacyBar"
-        class="p-2.5 rounded-xl border border-divine-border/60 bg-divine-surface/70 flex items-center justify-between cursor-pointer hover:border-divine-gold/40 transition-colors"
+        class="p-2.5 rounded-xl border border-divine-border/60 bg-divine-surface/70 flex items-center justify-between gap-2 min-w-0 cursor-pointer hover:border-divine-gold/40 transition-colors"
         onclick="SDH.Moments.openPrivacyModal(true)">
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-2.5 min-w-0 flex-1">
           <div
-            class="mu-privacy-icon-box w-7 h-7 rounded-lg bg-divine-gold/15 text-divine-gold flex items-center justify-center text-xs">
+            class="mu-privacy-icon-box w-7 h-7 rounded-lg bg-divine-gold/15 text-divine-gold flex items-center justify-center text-xs shrink-0">
             <span id="muPrivacyIcon">👥</span>
           </div>
-          <div>
+          <div class="min-w-0 flex-1">
             <div class="mu-privacy-title text-[10px] uppercase tracking-wider text-divine-muted font-bold">Audience
             </div>
-            <div id="muPrivacyLabel" class="text-xs font-semibold text-divine-text">All Contacts</div>
+            <div id="muPrivacyLabel" class="text-xs font-semibold text-divine-text truncate">All Contacts</div>
           </div>
         </div>
-        <span class="mu-privacy-edit text-xs text-divine-gold hover:underline font-medium flex items-center gap-1">
+        <span class="mu-privacy-edit text-xs text-divine-gold hover:underline font-medium flex items-center gap-1 shrink-0">
           Edit
           <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
@@ -3622,6 +3636,103 @@
         class="sdh-liquid-btn btn-secondary flex-1">Cancel</button>
       <button id="muSubmitBtn" onclick="SDH.Moments.uploadMoment()"
         class="sdh-liquid-btn btn-ancient flex-1">Share</button>
+    </div>
+  </div>
+</div>
+
+<!-- Floating Background Moment Upload Popup (Responsive, Circular % Ring) -->
+<div id="momentUploadFloatingPopup"
+  class="hidden fixed z-[75] pointer-events-auto select-none"
+  role="status" aria-live="polite" aria-label="Moment upload progress">
+  <div class="mu-float-card relative overflow-hidden rounded-2xl border p-3 sm:p-3.5 shadow-2xl backdrop-blur-xl transition-all duration-300 w-full min-w-0">
+    <!-- Subtle ambient top accent line -->
+    <div id="muFloatAccentLine" class="mu-float-accent absolute top-0 left-0 right-0 h-[2px]"></div>
+
+    <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+      <!-- Circular Progress Ring -->
+      <div class="relative w-12 h-12 sm:w-[52px] sm:h-[52px] shrink-0 flex items-center justify-center">
+        <svg class="w-12 h-12 sm:w-[52px] sm:h-[52px] -rotate-90" viewBox="0 0 56 56" aria-hidden="true">
+          <defs>
+            <linearGradient id="muRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#a855f7" />
+              <stop offset="55%" stop-color="#818cf8" />
+              <stop offset="100%" stop-color="#c084fc" />
+            </linearGradient>
+          </defs>
+          <!-- Track -->
+          <circle class="mu-ring-track" cx="28" cy="28" r="23" fill="none" stroke-width="4.5" />
+          <!-- Progress Arc -->
+          <circle id="muFloatRingProgress" class="mu-ring-progress" cx="28" cy="28" r="23" fill="none"
+            stroke="url(#muRingGrad)" stroke-width="4.5" stroke-linecap="round"
+            stroke-dasharray="144.513" stroke-dashoffset="144.513" />
+        </svg>
+
+        <!-- Center Label: % / Check / Error -->
+        <div class="absolute inset-0 flex items-center justify-center">
+          <span id="muFloatPercentText"
+            class="mu-float-percent text-[11px] font-bold tabular-nums tracking-tight">0%</span>
+          <svg id="muFloatSuccessIcon" class="hidden w-5 h-5 text-emerald-400" fill="none" stroke="currentColor"
+            viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.75" d="M5 13l4 4L19 7" />
+          </svg>
+          <svg id="muFloatErrorIcon" class="hidden w-5 h-5 text-red-400" fill="none" stroke="currentColor"
+            viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+              d="M12 8v4m0 4h.01" />
+          </svg>
+        </div>
+      </div>
+
+      <!-- Optional Media Thumbnail (hidden on ultra-narrow <360px screens so text stays readable) -->
+      <div id="muFloatThumbBox"
+        class="hidden w-10 h-10 rounded-xl overflow-hidden border border-white/10 bg-black/40 shrink-0 items-center justify-center">
+        <img id="muFloatThumbImg" class="hidden w-full h-full object-cover" alt="Upload preview" />
+        <video id="muFloatThumbVid" class="hidden w-full h-full object-cover" muted playsinline></video>
+        <span id="muFloatThumbTextIcon" class="hidden text-base">✍️</span>
+      </div>
+
+      <!-- Status & File Info -->
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <p id="muFloatTitle" class="mu-float-title text-xs sm:text-[13px] font-bold truncate">Uploading moment...</p>
+        </div>
+        <div class="flex items-center gap-1.5 min-w-0 mt-0.5 text-[11px] mu-float-subtitle">
+          <span id="muFloatSubtitle" class="min-w-0 truncate">Preparing...</span>
+          <span id="muFloatSizeMeta" class="hidden shrink-0 font-medium tabular-nums"></span>
+        </div>
+      </div>
+
+      <!-- Active / Dismiss Actions -->
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="muFloatCancelBtn" type="button" onclick="SDH.Moments.cancelActiveUpload()"
+          class="mu-float-cancel-btn px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all active:scale-95"
+          title="Cancel upload" aria-label="Cancel upload">
+          <span class="hidden sm:inline">Cancel</span>
+          <svg class="w-4 h-4 sm:hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+
+        <button id="muFloatCloseBtn" type="button" onclick="SDH.Moments.dismissFloatingUpload()"
+          class="hidden mu-float-close-btn p-1.5 rounded-lg transition-colors"
+          title="Dismiss" aria-label="Dismiss upload notification">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Error Action Row (Retry / Back to Form) -->
+    <div id="muFloatErrorActions" class="hidden flex items-center justify-end gap-2 mt-2.5 pt-2.5 border-t border-white/10">
+      <button type="button" onclick="SDH.Moments.reopenUploadFromError()"
+        class="mu-float-secondary-btn px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-all active:scale-95">
+        Edit
+      </button>
+      <button type="button" onclick="SDH.Moments.retryLastUpload()"
+        class="mu-float-retry-btn px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition-all active:scale-95">
+        Retry
+      </button>
     </div>
   </div>
 </div>
@@ -4245,13 +4356,211 @@
   [data-theme="light"] .rs-tone-card .tone-desc {
     color: #64748b !important;
   }
+
+  /* ─── Floating Moment Upload Popup (Responsive + Dark/Light Theme) ─── */
+  #momentUploadFloatingPopup {
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 1.5rem);
+    transition: bottom 0.22s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.22s ease;
+  }
+
+  @media (min-width: 640px) {
+    #momentUploadFloatingPopup {
+      left: auto;
+      right: 1.5rem;
+      width: 22rem;
+      max-width: calc(100vw - 3rem);
+    }
+  }
+
+  #momentUploadFloatingPopup.mu-float-enter {
+    animation: muFloatSlideIn 0.32s cubic-bezier(0.34, 1.35, 0.64, 1) forwards;
+  }
+
+  @keyframes muFloatSlideIn {
+    0% {
+      opacity: 0;
+      transform: translateY(18px) scale(0.95);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes muRingSpin {
+    0% { transform: rotate(-90deg); }
+    100% { transform: rotate(270deg); }
+  }
+
+  .mu-float-card {
+    background: rgba(15, 16, 36, 0.92);
+    border-color: rgba(168, 85, 247, 0.35);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.52), 0 0 24px rgba(168, 85, 247, 0.16);
+  }
+
+  .mu-float-accent {
+    background: linear-gradient(90deg, #a855f7, #818cf8, #c084fc);
+  }
+
+  .mu-float-card.is-success {
+    border-color: rgba(16, 185, 129, 0.45);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.5), 0 0 24px rgba(16, 185, 129, 0.18);
+  }
+
+  .mu-float-card.is-success .mu-float-accent {
+    background: linear-gradient(90deg, #10b981, #34d399);
+  }
+
+  .mu-float-card.is-error {
+    border-color: rgba(239, 68, 68, 0.45);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.5), 0 0 24px rgba(239, 68, 68, 0.18);
+  }
+
+  .mu-float-card.is-error .mu-float-accent {
+    background: linear-gradient(90deg, #ef4444, #f87171);
+  }
+
+  .mu-ring-track {
+    stroke: rgba(255, 255, 255, 0.12);
+  }
+
+  .mu-ring-progress {
+    transition: stroke-dashoffset 0.18s linear, stroke 0.25s ease;
+  }
+
+  .mu-ring-svg-spinning {
+    animation: muRingSpin 1.15s linear infinite;
+  }
+
+  .mu-float-percent {
+    color: #f8fafc;
+  }
+
+  .mu-float-title {
+    color: #f8fafc;
+  }
+
+  .mu-float-subtitle {
+    color: #94a3b8;
+  }
+
+  .mu-float-cancel-btn {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .mu-float-cancel-btn:hover {
+    background: rgba(239, 68, 68, 0.18);
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  .mu-float-close-btn {
+    color: #94a3b8;
+  }
+
+  .mu-float-close-btn:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .mu-float-secondary-btn {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .mu-float-secondary-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .mu-float-retry-btn {
+    background: linear-gradient(135deg, #a855f7, #6366f1);
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(168, 85, 247, 0.35);
+  }
+
+  .mu-float-retry-btn:hover {
+    filter: brightness(1.08);
+  }
+
+  @media (min-width: 380px) {
+    #muFloatThumbBox.has-thumb {
+      display: flex !important;
+    }
+  }
+
+  /* Light Mode Overrides for Floating Moment Upload Popup */
+  [data-theme="light"] .mu-float-card {
+    background: rgba(255, 255, 255, 0.96);
+    border-color: rgba(168, 85, 247, 0.28);
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(168, 85, 247, 0.06);
+  }
+
+  [data-theme="light"] .mu-float-card.is-success {
+    border-color: rgba(16, 185, 129, 0.4);
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14), 0 0 18px rgba(16, 185, 129, 0.12);
+  }
+
+  [data-theme="light"] .mu-float-card.is-error {
+    border-color: rgba(239, 68, 68, 0.4);
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14), 0 0 18px rgba(239, 68, 68, 0.12);
+  }
+
+  [data-theme="light"] .mu-ring-track {
+    stroke: rgba(148, 163, 184, 0.28);
+  }
+
+  [data-theme="light"] .mu-float-percent,
+  [data-theme="light"] .mu-float-title {
+    color: #0f172a;
+  }
+
+  [data-theme="light"] .mu-float-subtitle {
+    color: #475569;
+  }
+
+  [data-theme="light"] #muFloatThumbBox {
+    background: #f1f5f9;
+    border-color: #e2e8f0;
+  }
+
+  [data-theme="light"] .mu-float-cancel-btn,
+  [data-theme="light"] .mu-float-secondary-btn {
+    background: #f1f5f9;
+    color: #334155;
+    border-color: #cbd5e1;
+  }
+
+  [data-theme="light"] .mu-float-cancel-btn:hover {
+    background: #fee2e2;
+    color: #dc2626;
+    border-color: #fca5a5;
+  }
+
+  [data-theme="light"] .mu-float-close-btn {
+    color: #64748b;
+  }
+
+  [data-theme="light"] .mu-float-close-btn:hover {
+    color: #0f172a;
+    background: #e2e8f0;
+  }
+
+  [data-theme="light"] #muFloatErrorActions {
+    border-top-color: #e2e8f0;
+  }
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="{% static 'js/locationShare.js' %}?v=2.6"></script>
-<script src="{% static 'js/chat.js' %}?v=8.7"></script>
-<script src="{% static 'js/moments.js' %}?v=2.6"></script>
-<script src="{% static 'js/fileUpload.js' %}?v=2.1"></script>
-<script src="{% static 'js/mediaViewer.js' %}?v=1.2"></script>
+<script src="{% static 'js/chat.js' %}?v=8.8"></script>
+<script src="{% static 'js/moments.js' %}?v=2.8"></script>
+<script src="{% static 'js/fileUpload.js' %}?v=2.2"></script>
+<script src="{% static 'js/mediaViewer.js' %}?v=1.4"></script>
 <script src="{% static 'js/websocket.js' %}?v=2.0"></script>
 <script src="{% static 'js/e2eCrypto.js' %}?v=1.0"></script>
 <script src="{% static 'js/chatLock.js' %}?v=1.0"></script>
