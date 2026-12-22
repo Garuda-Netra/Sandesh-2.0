@@ -131,7 +131,18 @@
     background: rgba(239, 68, 68, 0.18) !important;
   }
 
-  /* Toasts in Light & Dark Mode */
+  /* Toasts in Light & Dark Mode + Mobile Viewport Bounds */
+  #chatToastContainer {
+    max-width: calc(100vw - 1.5rem) !important;
+  }
+
+  #chatToastContainer > div {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
+  }
+
   [data-theme="light"] .sdh-toast.sdh-toast-info,
   [data-theme="light"] #chatToastContainer>div {
     background: #ffffff !important;
@@ -4629,10 +4640,10 @@
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="{% static 'js/locationShare.js' %}?v=2.6"></script>
-<script src="{% static 'js/chat.js' %}?v=9.1"></script>
+<script src="{% static 'js/chat.js' %}?v=9.2"></script>
 <script src="{% static 'js/moments.js' %}?v=3.3"></script>
 <script src="{% static 'js/fileUpload.js' %}?v=2.3"></script>
-<script src="{% static 'js/mediaViewer.js' %}?v=1.6"></script>
+<script src="{% static 'js/mediaViewer.js' %}?v=1.7"></script>
 <script src="{% static 'js/websocket.js' %}?v=2.0"></script>
 <script src="{% static 'js/e2eCrypto.js' %}?v=1.1"></script>
 <script src="{% static 'js/chatLock.js' %}?v=1.0"></script>

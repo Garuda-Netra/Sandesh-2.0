@@ -1237,3 +1237,32 @@ class WebSocketSecurityTests(TransactionTestCase):
             async_to_sync(scenario)()
         finally:
             connections.close_all()
+
+    def test_long_filename_mobile_overflow_and_full_chat_display(self):
+        """Verify narrow bars auto-shorten long filenames cleanly while chat file cards wrap full names inside bubbles."""
+        base_dir = settings.BASE_DIR.parent
+        chat_js = (base_dir / 'frontend/static/js/chat.js').read_text(encoding='utf-8')
+        viewer_js = (base_dir / 'frontend/static/js/mediaViewer.js').read_text(encoding='utf-8')
+        chat_html = (base_dir / 'frontend/templates/messaging/chat.html').read_text(encoding='utf-8')
+
+        # Upload/error toasts & chips auto-shorten filenames and clamp #chatToastContainer width
+        self.assertIn('function _shortenFilename(', chat_js)
+        self.assertIn('function _getToastContainer()', chat_js)
+        self.assertIn('w-[calc(100vw-1.5rem)] max-w-md', chat_js)
+        self.assertIn('`Uploading ${_shortenFilename(filesToSend[0].file.name, 26)}...`', chat_js)
+        self.assertIn('`Failed to upload ${_shortenFilename(file.name, 26)}:', chat_js)
+        self.assertIn('${escapeHtml(_shortenFilename(f.name, 26))}', chat_js)
+        self.assertIn('shortenFilename: _shortenFilename', chat_js)
+
+        # Chat message file bubbles preserve full originalFilename with safe wrapping
+        self.assertIn('break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>', chat_js)
+        self.assertNotIn('text-slate-900 dark:text-slate-100 truncate" title="${escapeHtml(originalFilename)}"', chat_js)
+
+        # Media viewer header/cards shorten long filenames while preserving full tooltip & safe mobile bounds
+        self.assertIn('function _formatDisplayName(', viewer_js)
+        self.assertIn('max-w-[calc(100vw-2rem)]', viewer_js)
+
+        # CSS fallback clamp + updated script cache-busters
+        self.assertIn('max-width: calc(100vw - 1.5rem) !important;', chat_html)
+        self.assertIn("js/chat.js' %}?v=9.2", chat_html)
+        self.assertIn("js/mediaViewer.js' %}?v=1.7", chat_html)

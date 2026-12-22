@@ -1682,7 +1682,7 @@ SDH.Chat = (() => {
     const notice = customNotice || `This ${labelMap[kind] || 'file'} has been deleted by developer/admin due to storage shortage.`;
     const safeNotice = escapeHtml(notice);
     const titleHtml = origName
-      ? `<p class="text-xs font-semibold text-amber-800 dark:text-amber-300 truncate max-w-full" title="${escapeHtml(origName)}">${escapeHtml(origName)}</p>`
+      ? `<p class="text-xs font-semibold text-amber-800 dark:text-amber-300 break-all whitespace-normal leading-snug max-w-full" title="${escapeHtml(origName)}">${escapeHtml(origName)}</p>`
       : '';
     return `
       <div class="media-msg file-msg w-[min(280px,100%)] sm:w-[min(330px,100%)] max-w-full min-w-0 cursor-pointer select-none"
@@ -2860,6 +2860,31 @@ SDH.Chat = (() => {
     .replace(/\r/g, '')
     .replace(/\n/g, ' ');
 
+  /**
+   * Shorten overly long filenames in narrow UI bars (toasts, chips, viewer header)
+   * while preserving the file extension, e.g. "very_long_name.mp4" -> "very_long…me.mp4".
+   */
+  function _shortenFilename(name, maxLen = 26) {
+    const str = String(name || '');
+    if (!str || str.length <= maxLen) return str;
+
+    const lastDot = str.lastIndexOf('.');
+    const hasExt = lastDot > 0 && lastDot < str.length - 1 && (str.length - lastDot) <= 10;
+    const ext = hasExt ? str.slice(lastDot) : '';
+    const stem = hasExt ? str.slice(0, lastDot) : str;
+    const avail = maxLen - ext.length;
+
+    if (ext && avail >= 8) {
+      const tailLen = Math.min(6, Math.max(3, Math.floor(avail / 3)));
+      const headLen = Math.max(3, avail - tailLen - 1);
+      return `${stem.slice(0, headLen)}…${stem.slice(-tailLen)}${ext}`;
+    }
+
+    const tailLen = Math.min(6, Math.max(3, Math.floor((maxLen - 1) / 3)));
+    const headLen = Math.max(4, maxLen - tailLen - 1);
+    return `${str.slice(0, headLen)}…${str.slice(-tailLen)}`;
+  }
+
   function appendMessage(opts, targetContainer = null) {
     const container = targetContainer || document.getElementById('messagesContainer');
     if (!container) return;
@@ -3292,13 +3317,13 @@ SDH.Chat = (() => {
             <div class="media-msg file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
               <div class="group/vid flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-purple-500/50 dark:hover:border-purple-500/50
-                          shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
+                          shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
                    onclick="SDH.MediaViewer?.open({fileId:${fid},fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType || 'video/mp4')}',messageType:'video'})">
                 <div class="w-11 h-11 rounded-xl bg-purple-500/10 dark:bg-purple-500/20 border border-purple-500/20 flex items-center justify-center flex-shrink-0 select-none group-hover/vid:scale-105 transition-transform text-purple-600 dark:text-purple-400 shadow-xs">
                   <svg class="w-5 h-5 ml-0.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
                   <p class="text-xs text-purple-600 dark:text-purple-400 font-medium">Video · Tap to play</p>
                 </div>
                 <button type="button"
@@ -3315,10 +3340,10 @@ SDH.Chat = (() => {
       return `
           <div class="media-msg file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
             <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
-                        border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border">
-              <span class="text-2xl select-none">🎬</span>
+                        border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
+              <span class="text-2xl select-none flex-shrink-0">🎬</span>
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">${escapeHtml(originalFilename)}</p>
+                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
                 <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Video</p>
               </div>
             </div>
@@ -3331,7 +3356,7 @@ SDH.Chat = (() => {
             <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
               <div class="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 font-bold text-xs shadow-xs">FILE</div>
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">${escapeHtml(originalFilename)}</p>
+                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
                 <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Ready to save</p>
               </div>
               <a href="${fileData}" download="${escapeHtml(originalFilename)}" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all flex-shrink-0">Save</a>
@@ -3350,13 +3375,13 @@ SDH.Chat = (() => {
             <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
               <div class="group/pdf flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-rose-500/50 dark:hover:border-rose-500/50
-                          shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
+                          shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
                    onclick="SDH.MediaViewer?.open({fileId:${fid},fileName:'${_esc(originalFilename)}',mimeType:'application/pdf',messageType:'file'})">
                 <div class="w-11 h-11 rounded-xl bg-rose-500/10 dark:bg-rose-500/20 border border-rose-500/20 flex items-center justify-center flex-shrink-0 text-rose-600 dark:text-rose-400 font-extrabold text-[11px] group-hover/pdf:scale-105 transition-transform tracking-wider shadow-xs">
                   PDF
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
                   <p class="text-xs text-rose-600 dark:text-rose-400 font-medium">PDF · Tap to preview</p>
                 </div>
                 <button type="button"
@@ -3376,13 +3401,13 @@ SDH.Chat = (() => {
             <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
               <div class="group/aud flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                           border border-slate-200/80 dark:border-white/10 hover:border-amber-500/50 dark:hover:border-amber-500/50
-                          shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
+                          shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
                    onclick="SDH.MediaViewer?.open({fileId:${fid},fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType || 'audio/mpeg')}',messageType:'file'})">
                 <div class="w-11 h-11 rounded-xl bg-amber-500/10 dark:bg-amber-500/20 border border-amber-500/20 flex items-center justify-center flex-shrink-0 text-amber-600 dark:text-amber-400 text-lg group-hover/aud:scale-105 transition-transform shadow-xs">
                   🎵
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
                   <p class="text-xs text-amber-600 dark:text-amber-400 font-medium">Audio · Tap to play</p>
                 </div>
                 <button type="button"
@@ -3401,13 +3426,13 @@ SDH.Chat = (() => {
           <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
             <div class="group/doc flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a]
                         border border-slate-200/80 dark:border-white/10 hover:border-blue-500/50 dark:hover:border-blue-500/50
-                        shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border"
+                        shadow-sm hover:shadow-md cursor-pointer transition-all w-full box-border min-w-0"
                  onclick="SDH.MediaViewer?.open({fileId:${fid},fileName:'${_esc(originalFilename)}',mimeType:'${_esc(mimeType || 'application/octet-stream')}',messageType:'file'})">
               <div class="w-11 h-11 rounded-xl bg-blue-500/10 dark:bg-blue-500/20 border border-blue-500/20 flex items-center justify-center flex-shrink-0 text-blue-600 dark:text-blue-400 text-lg group-hover/doc:scale-105 transition-transform shadow-xs">
                 📄
               </div>
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
+                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
                 <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Tap to open / download</p>
               </div>
               <button type="button"
@@ -3423,10 +3448,10 @@ SDH.Chat = (() => {
     }
     return `
         <div class="file-msg w-[min(270px,100%)] sm:w-[min(320px,100%)] max-w-full min-w-0">
-          <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border">
-            <span class="text-2xl select-none">📄</span>
+          <div class="flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-white/10 shadow-sm w-full box-border min-w-0">
+            <span class="text-2xl select-none flex-shrink-0">📄</span>
             <div class="min-w-0 flex-1">
-              <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate block max-w-full">${escapeHtml(originalFilename)}</p>
+              <p class="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all whitespace-normal leading-snug block max-w-full" title="${escapeHtml(originalFilename)}">${escapeHtml(originalFilename)}</p>
               <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">File</p>
             </div>
           </div>
@@ -3492,7 +3517,7 @@ SDH.Chat = (() => {
 
         const totalFiles = filesToSend.length;
         const hideUploadIndicator = showPersistentNotification(
-          totalFiles === 1 ? `Uploading ${filesToSend[0].file.name}...` : `Uploading 1 of ${totalFiles} files...`,
+          totalFiles === 1 ? `Uploading ${_shortenFilename(filesToSend[0].file.name, 26)}...` : `Uploading 1 of ${totalFiles} files...`,
           'info'
         );
 
@@ -3524,7 +3549,7 @@ SDH.Chat = (() => {
             successCount++;
           } catch (uploadErr) {
             console.error('[Chat] File upload error:', file.name, uploadErr);
-            showToast(`Failed to upload ${file.name}: ${uploadErr.message || 'Error'}`, 'error');
+            showToast(`Failed to upload ${_shortenFilename(file.name, 26)}: ${uploadErr.message || 'Error'}`, 'error');
           }
         }
 
@@ -4453,7 +4478,7 @@ SDH.Chat = (() => {
         <div class="sdh-file-chip inline-flex items-center gap-2 max-w-full sm:max-w-[280px] min-w-0 px-2.5 py-1.5 rounded-xl text-xs box-border" data-file-id="${item.id}">
           ${iconHtml}
           <div class="flex flex-col min-w-0 flex-1">
-            <span class="sdh-file-chip-name truncate font-medium" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>
+            <span class="sdh-file-chip-name truncate font-medium" title="${escapeHtml(f.name)}">${escapeHtml(_shortenFilename(f.name, 26))}</span>
             <span class="text-[10px] opacity-70">${sizeStr}</span>
           </div>
           <button type="button" onclick="event.stopPropagation(); SDH.Chat.removeFile('${item.id}')"
@@ -4716,14 +4741,19 @@ SDH.Chat = (() => {
     }
   }
 
-  function showPersistentNotification(message, type = 'info') {
+  function _getToastContainer() {
     let container = document.getElementById('chatToastContainer');
     if (!container) {
       container = document.createElement('div');
       container.id = 'chatToastContainer';
-      container.className = 'fixed top-6 left-1/2 -translate-x-1/2 z-[9999] flex flex-col gap-2 items-center pointer-events-none';
+      container.className = 'fixed top-4 sm:top-6 left-1/2 -translate-x-1/2 z-[9999] flex flex-col gap-2 items-center pointer-events-none w-[calc(100vw-1.5rem)] max-w-md';
       document.body.appendChild(container);
     }
+    return container;
+  }
+
+  function showPersistentNotification(message, type = 'info') {
+    const container = _getToastContainer();
     const colors = {
       info: 'bg-divine-card border-divine-border text-divine-text',
       success: 'bg-green-900/80 border-green-700 text-green-200',
@@ -4731,14 +4761,18 @@ SDH.Chat = (() => {
       error: 'bg-red-900/80 border-red-700 text-red-200',
     };
     const toast = document.createElement('div');
-    toast.className = `pointer-events-auto px-5 py-3 rounded-xl border text-sm shadow-2xl animate-slide-in flex items-center gap-3 ${colors[type] || colors.info}`;
+    toast.className = `pointer-events-auto max-w-full min-w-0 overflow-hidden px-4 sm:px-5 py-3 rounded-xl border text-sm shadow-2xl animate-slide-in flex items-center gap-3 ${colors[type] || colors.info}`;
     toast.innerHTML = `
-      <svg class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24" style="color: inherit;">
+      <svg class="animate-spin h-4 w-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" style="color: inherit;">
         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
       </svg>
-      <span>${message}</span>
     `;
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'min-w-0 truncate';
+    msgSpan.textContent = String(message || '');
+    msgSpan.title = String(message || '');
+    toast.appendChild(msgSpan);
     container.appendChild(toast);
 
     return function hide() {
@@ -4774,16 +4808,10 @@ SDH.Chat = (() => {
       error: 'bg-red-900/80 border-red-700 text-red-200',
     };
 
-    let container = document.getElementById('chatToastContainer');
-    if (!container) {
-      container = document.createElement('div');
-      container.id = 'chatToastContainer';
-      container.className = 'fixed top-6 left-1/2 -translate-x-1/2 z-[9999] flex flex-col gap-2 items-center pointer-events-none';
-      document.body.appendChild(container);
-    }
+    const container = _getToastContainer();
 
     const toast = document.createElement('div');
-    toast.className = `sdh-toast sdh-toast-${type} pointer-events-auto px-5 py-3 rounded-xl border text-sm shadow-2xl animate-slide-in
+    toast.className = `sdh-toast sdh-toast-${type} pointer-events-auto max-w-full min-w-0 overflow-hidden px-4 sm:px-5 py-3 rounded-xl border text-sm shadow-2xl animate-slide-in break-words
                         ${colors[type] || colors.info}`;
     toast.textContent = message;
 
@@ -8212,6 +8240,7 @@ SDH.Chat = (() => {
     cancelEditMessage,
     executeEditMessage,
     handleMessageEdited,
+    shortenFilename: _shortenFilename,
   };
 
 })();

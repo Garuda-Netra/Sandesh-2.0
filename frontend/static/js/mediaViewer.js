@@ -103,6 +103,12 @@ SDH.MediaViewer = (() => {
       </svg>`;
   }
 
+  function _formatDisplayName(name, maxLen = 26) {
+    return window.SDH?.Chat?.shortenFilename
+      ? window.SDH.Chat.shortenFilename(name, maxLen)
+      : String(name || '');
+  }
+
   function _escape(str) {
     return String(str || '')
       .replace(/&/g, '&amp;')
@@ -188,7 +194,7 @@ SDH.MediaViewer = (() => {
       if (activeMedia && String(activeMedia.fileId) === String(fileId)) {
         activeMedia.fileName = resolvedName;
         if (titleEl) {
-          titleEl.textContent = resolvedName;
+          titleEl.textContent = _formatDisplayName(resolvedName, 26);
           titleEl.title = resolvedName;
         }
       }
@@ -375,7 +381,7 @@ SDH.MediaViewer = (() => {
 
     // Update Header
     if (titleEl) {
-      titleEl.textContent = fileName;
+      titleEl.textContent = _formatDisplayName(fileName, 26);
       titleEl.title = fileName;
     }
 
@@ -569,12 +575,13 @@ SDH.MediaViewer = (() => {
     }
 
     if (category === 'audio') {
+      const displayAudioName = _formatDisplayName(fileName, 30);
       containerEl.innerHTML = `
-        <div class="flex flex-col items-center justify-center p-8 sm:p-10 bg-black/60 border border-white/15 rounded-3xl backdrop-blur-2xl shadow-2xl max-w-md w-full text-center animate-scale-in">
+        <div class="flex flex-col items-center justify-center p-8 sm:p-10 bg-black/60 border border-white/15 rounded-3xl backdrop-blur-2xl shadow-2xl max-w-[calc(100vw-2rem)] sm:max-w-md w-full min-w-0 overflow-hidden box-border text-center animate-scale-in">
           <div class="w-24 h-24 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-4xl mb-5 animate-pulse shadow-lg shadow-amber-500/10">
             🎵
           </div>
-          <h4 class="text-base font-bold text-white mb-1.5 truncate w-full max-w-full px-1" title="${_escape(fileName)}">${_escape(fileName)}</h4>
+          <h4 class="text-base font-bold text-white mb-1.5 truncate w-full max-w-full px-1" title="${_escape(fileName)}">${_escape(displayAudioName)}</h4>
           <p class="text-xs text-white/50 mb-6">Audio Player</p>
           <audio id="mpAudio" controls autoplay class="w-full rounded-xl outline-none" src="${blobUrl}"></audio>
         </div>`;
@@ -582,6 +589,7 @@ SDH.MediaViewer = (() => {
     }
 
     if (category === 'text') {
+      const displayTextName = _formatDisplayName(fileName, 30);
       // Fetch plain text content to display
       fetch(blobUrl)
         .then(res => res.text())
@@ -589,7 +597,7 @@ SDH.MediaViewer = (() => {
           containerEl.innerHTML = `
             <div class="w-[95vw] max-w-4xl max-h-[82vh] flex flex-col bg-[#0f0f13] border border-white/15 rounded-2xl overflow-hidden shadow-2xl text-left animate-scale-in">
               <div class="flex items-center justify-between gap-2 px-4 py-3 bg-black/40 border-b border-white/10 min-w-0">
-                <span class="flex-1 min-w-0 text-xs font-mono text-white/70 truncate" title="${_escape(fileName)}">${_escape(fileName)}</span>
+                <span class="flex-1 min-w-0 text-xs font-mono text-white/70 truncate" title="${_escape(fileName)}">${_escape(displayTextName)}</span>
                 <button type="button"
                         onclick="navigator.clipboard.writeText(document.getElementById('mpTextContent').textContent); if(window.SDH?.Chat?.showToast) SDH.Chat.showToast('Copied to clipboard', 'success');"
                         class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-all flex-shrink-0">
@@ -608,12 +616,13 @@ SDH.MediaViewer = (() => {
 
   function _renderGenericCard(fileName, blobUrl) {
     if (!containerEl) return;
+    const displayGenericName = _formatDisplayName(fileName, 30);
     containerEl.innerHTML = `
-      <div class="flex flex-col items-center justify-center p-8 sm:p-12 bg-black/60 border border-white/15 rounded-3xl backdrop-blur-2xl shadow-2xl max-w-sm w-full text-center animate-scale-in">
+      <div class="flex flex-col items-center justify-center p-8 sm:p-12 bg-black/60 border border-white/15 rounded-3xl backdrop-blur-2xl shadow-2xl max-w-[calc(100vw-2rem)] sm:max-w-sm w-full min-w-0 overflow-hidden box-border text-center animate-scale-in">
         <div class="w-24 h-24 rounded-2xl bg-divine-gold/15 border border-divine-gold/30 flex items-center justify-center text-5xl mb-5 shadow-lg shadow-divine-gold/10">
           📦
         </div>
-        <h4 class="text-base font-bold text-white mb-2 truncate w-full max-w-full px-1" title="${_escape(fileName)}">${_escape(fileName)}</h4>
+        <h4 class="text-base font-bold text-white mb-2 truncate w-full max-w-full px-1" title="${_escape(fileName)}">${_escape(displayGenericName)}</h4>
         <p class="text-xs text-white/50 mb-7 leading-relaxed">Direct browser preview is not supported for this file type. You can download and open it with your device.</p>
         <button type="button" onclick="SDH.MediaViewer.downloadCurrent()" class="sdh-liquid-btn btn-primary px-6 py-2.5 flex items-center gap-2">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
