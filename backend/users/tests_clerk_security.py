@@ -1417,6 +1417,9 @@ class WebSocketSecurityTests(TransactionTestCase):
         self.assertIn('_shortenFilename(item.filename, 24)', chat_js)
         self.assertIn('_shortenFilename(r.original_filename, 24)', chat_js)
         self.assertIn('px-3 sm:px-6', chat_html)
+        self.assertNotIn('id="removeContactBtn"', chat_html)
+        self.assertNotIn('removeContactBtn', chat_js)
+        self.assertIn('Remove from My List', chat_html)
 
         # 3. Hold-anywhere selection bar, reply banner, forward & multi-delete UI + JS handlers
         for token in (

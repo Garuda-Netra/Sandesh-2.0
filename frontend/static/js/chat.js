@@ -4346,7 +4346,6 @@ SDH.Chat = (() => {
       document.getElementById('videoCallBtn')?.classList.add('hidden');
 
       // Hide non-applicable kebab menu options for Saved Messages
-      document.getElementById('removeContactBtn')?.classList.add('hidden');
       document.getElementById('unfriendBtn')?.classList.add('hidden');
       document.getElementById('kebabDividerBottom')?.classList.add('hidden');
       document.getElementById('blockBtn')?.classList.add('hidden');
@@ -4356,7 +4355,6 @@ SDH.Chat = (() => {
       document.getElementById('videoCallBtn')?.classList.remove('hidden');
 
       // Show kebab options for normal users (blockBtn visibility is handled by _updateBlockUI)
-      document.getElementById('removeContactBtn')?.classList.remove('hidden');
       document.getElementById('unfriendBtn')?.classList.remove('hidden');
       document.getElementById('kebabDividerBottom')?.classList.remove('hidden');
     }

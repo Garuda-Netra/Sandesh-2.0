@@ -544,7 +544,7 @@
     color: #6d28d9 !important;
   }
 
-  /* Muted options ("Remove from My View", "Remove Contact") in Light Theme */
+  /* Muted options ("Remove from My View", "Remove from My List") in Light Theme */
   [data-theme="light"] .msg-dropdown button[class*="text-divine-muted"],
   [data-theme="light"] .user-ctx-dropdown button[class*="text-divine-muted"] {
     color: #64748b !important;
@@ -1947,16 +1947,6 @@
                       d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                   </svg>
                   <span>Clear All Chats</span>
-                </button>
-
-                <!-- Remove Contact -->
-                <button id="removeContactBtn" onclick="SDH.Chat._confirmRemoveUser(); SDH.Chat.toggleKebabMenu();"
-                  class="sdh-kebab-item w-full flex items-center gap-3 px-4 py-3 text-sm text-divine-text hover:bg-divine-surface transition-colors">
-                  <svg class="w-4 h-4 text-divine-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                      d="M13 7a4 4 0 11-8 0 4 4 0 018 0zM9 14a6 6 0 00-6 6v1h12v-1a6 6 0 00-6-6zM21 12h-6" />
-                  </svg>
-                  <span>Remove Contact</span>
                 </button>
 
                 <!-- Unfriend -->
