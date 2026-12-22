@@ -38,6 +38,9 @@ urlpatterns = [
     # ── Sandesh Chat Pinning ──────────────────────────────────────
     path('api/chat-pin/toggle/', views.toggle_chat_pin, name='toggle_chat_pin'),
     path('api/chat-pin/status/', views.get_pinned_chats_status, name='get_pinned_chats_status'),
+    # ── Sandesh Mute Notifications ────────────────────────────────
+    path('api/chat-mute/set/', views.set_chat_mute, name='set_chat_mute'),
+    path('api/chat-mute/status/', views.get_muted_chats_status, name='get_muted_chats_status'),
     # Professional message deletion
     path('api/message/<int:message_id>/remove-my-view/', views.remove_from_my_view, name='remove_from_my_view'),
     path('api/message/<int:message_id>/delete-for-all/', views.delete_for_all, name='delete_for_all'),

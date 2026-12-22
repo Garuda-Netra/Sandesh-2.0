@@ -35,7 +35,7 @@ import secrets
 import time
 from django.contrib.auth.hashers import make_password, check_password
 
-from .models import Message, Group, GroupMembership, GroupMessage, GroupMessageRead, ChatLock, UserSecurityCredential, Moment, MomentPrivacySetting, GroupE2EKey, PinnedChat
+from .models import Message, Group, GroupMembership, GroupMessage, GroupMessageRead, ChatLock, UserSecurityCredential, Moment, MomentPrivacySetting, GroupE2EKey, PinnedChat, MutedChat
 from .chatbot import generate_chatbot_reply
 from .file_security import validate_uploaded_file
 from .media_cleanup import (
@@ -257,6 +257,12 @@ def chat_view(request):
     user_pin_order = {p.pinned_user_id: p.pinned_at for p in pinned_chat_records.filter(pinned_user__isnull=False)}
     group_pin_order = {p.pinned_group_id: p.pinned_at for p in pinned_chat_records.filter(pinned_group__isnull=False)}
 
+    # Muted chats state (auto-prunes expired timed mutes)
+    muted_chats_data = MutedChat.serialize_map_for_user(request.user)
+    muted_direct_usernames = set(muted_chats_data['direct'].keys())
+    muted_group_ids = set(int(gid) for gid in muted_chats_data['group'].keys() if str(gid).isdigit())
+    is_saved_messages_muted = bool(muted_chats_data.get('saved'))
+
     # Build user list with online status and last_seen
     user_data = []
 
@@ -270,6 +276,7 @@ def chat_view(request):
         'is_chat_blocked': False,
         'is_locked': is_saved_messages_locked,
         'is_pinned': is_saved_messages_pinned,
+        'is_muted': is_saved_messages_muted,
     })
 
     my_settings = UserSettings.get_for_user(request.user)
@@ -326,6 +333,7 @@ def chat_view(request):
             'is_friend': u.id in friend_user_ids,
             'is_locked': u.id in locked_user_ids,
             'is_pinned': u.id in pinned_user_ids,
+            'is_muted': u.username in muted_direct_usernames,
         })
 
     # Sort order: pinned chats first (ordered by pin timestamp), then unpinned (saved messages, online, username)
@@ -368,6 +376,7 @@ def chat_view(request):
             'is_friend': contact.get('is_friend', False),
             'is_locked': u.id in locked_user_ids,
             'is_pinned': u.id in pinned_user_ids,
+            'is_muted': u.username in muted_direct_usernames,
         })
 
     # Fetch groups the user is a member of
@@ -388,6 +397,7 @@ def chat_view(request):
             'role': m.role,
             'is_locked': m.group.id in locked_group_ids,
             'is_pinned': m.group.id in pinned_group_ids,
+            'is_muted': m.group.id in muted_group_ids,
         })
 
     # Sort groups: pinned groups first (most recently pinned on top), then by name
@@ -430,6 +440,7 @@ def chat_view(request):
         'pinned_group_ids': list(pinned_group_ids),
         'is_saved_messages_pinned': is_saved_messages_pinned,
         'pinned_chats_count': len(pinned_user_ids) + len(pinned_group_ids) + (1 if is_saved_messages_pinned else 0),
+        'muted_chats_json': muted_chats_data,
         'user_settings': my_settings,
         'user_settings_json': user_settings_data,
         'has_cloudinary': _is_cloudinary_storage_active(),
@@ -4754,6 +4765,130 @@ def get_pinned_chats_status(request):
         'pinned_group_ids': pinned_group_ids,
         'is_saved_messages_pinned': is_saved_messages_pinned,
         'pinned_count': len(pinned_user_ids) + len(pinned_group_ids) + (1 if is_saved_messages_pinned else 0),
+    })
+
+
+@login_required
+@csrf_protect
+@require_POST
+def set_chat_mute(request):
+    """Set or clear mute notification preferences for a direct chat, group, or saved messages."""
+    try:
+        data = json.loads(request.body)
+    except Exception:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    chat_type = (data.get('chat_type') or 'direct').strip().lower()
+    if chat_type == 'user':
+        chat_type = 'direct'
+    target_id = data.get('target_id')
+    should_mute = data.get('muted')
+    if should_mute is None:
+        should_mute = True
+    should_mute = bool(should_mute)
+
+    duration = (data.get('duration') or MutedChat.DURATION_ALWAYS).strip().lower()
+    if should_mute and duration not in (MutedChat.DURATION_8H, MutedChat.DURATION_1W, MutedChat.DURATION_ALWAYS):
+        return JsonResponse({'error': 'Invalid mute duration. Use 8h, 1w, or always.'}, status=400)
+
+    notify_on_mention = bool(data.get('notify_on_mention', True))
+    now = timezone.now()
+    muted_until = None
+    if should_mute:
+        if duration == MutedChat.DURATION_8H:
+            muted_until = now + timedelta(hours=8)
+        elif duration == MutedChat.DURATION_1W:
+            muted_until = now + timedelta(days=7)
+
+    if chat_type == 'group':
+        if not target_id:
+            return JsonResponse({'error': 'Group ID is required.'}, status=400)
+        group = get_object_or_404(Group, id=target_id)
+        membership = GroupMembership.objects.filter(group=group, user=request.user).first()
+        if not membership:
+            return JsonResponse({'error': 'You are not a member of this group.'}, status=403)
+        if should_mute:
+            MutedChat.objects.update_or_create(
+                user=request.user,
+                muted_group=group,
+                defaults={
+                    'muted_user': None,
+                    'is_self_chat': False,
+                    'duration': duration,
+                    'muted_until': muted_until,
+                    'notify_on_mention': notify_on_mention,
+                },
+            )
+        else:
+            MutedChat.objects.filter(user=request.user, muted_group=group).delete()
+        if membership.muted != should_mute:
+            membership.muted = should_mute
+            membership.save(update_fields=['muted'])
+
+    elif chat_type in ('direct', 'saved'):
+        if chat_type == 'saved' or target_id == 'saved':
+            target_user = request.user
+        else:
+            if not target_id:
+                return JsonResponse({'error': 'Target user is required.'}, status=400)
+            if str(target_id).isdigit():
+                target_user = get_object_or_404(User, id=int(target_id))
+            else:
+                target_user = get_object_or_404(User, username=target_id)
+
+        if target_user == request.user:
+            chat_type = 'saved'
+            if should_mute:
+                MutedChat.objects.update_or_create(
+                    user=request.user,
+                    is_self_chat=True,
+                    muted_user=None,
+                    muted_group=None,
+                    defaults={
+                        'duration': duration,
+                        'muted_until': muted_until,
+                        'notify_on_mention': notify_on_mention,
+                    },
+                )
+            else:
+                MutedChat.objects.filter(user=request.user, is_self_chat=True).delete()
+        else:
+            if should_mute:
+                MutedChat.objects.update_or_create(
+                    user=request.user,
+                    muted_user=target_user,
+                    defaults={
+                        'muted_group': None,
+                        'is_self_chat': False,
+                        'duration': duration,
+                        'muted_until': muted_until,
+                        'notify_on_mention': notify_on_mention,
+                    },
+                )
+            else:
+                MutedChat.objects.filter(user=request.user, muted_user=target_user).delete()
+    else:
+        return JsonResponse({'error': 'Invalid chat_type.'}, status=400)
+
+    return JsonResponse({
+        'status': 'ok',
+        'is_muted': should_mute,
+        'chat_type': chat_type,
+        'target_id': str(target_id or ''),
+        'duration': duration if should_mute else None,
+        'muted_until': muted_until.isoformat() if (should_mute and muted_until) else None,
+        'notify_on_mention': notify_on_mention if should_mute else True,
+        'muted_chats': MutedChat.serialize_map_for_user(request.user),
+    })
+
+
+@login_required
+@require_GET
+def get_muted_chats_status(request):
+    """Return active mute configuration maps for the current user."""
+    return JsonResponse({
+        'status': 'ok',
+        'muted_chats': MutedChat.serialize_map_for_user(request.user),
     })
 
 

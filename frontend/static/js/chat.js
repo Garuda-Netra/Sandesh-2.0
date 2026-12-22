@@ -923,6 +923,122 @@ SDH.Chat = (() => {
     isSavedPinned: Boolean(window.SDH_DATA?.isSavedMessagesPinned),
   };
 
+  // ── Mute Notifications State & Mention Filter ────────────────────────
+  function _normalizeMutedChats(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      direct: (src.direct && typeof src.direct === 'object') ? { ...src.direct } : {},
+      group: (src.group && typeof src.group === 'object') ? { ...src.group } : {},
+      saved: (src.saved && typeof src.saved === 'object') ? { ...src.saved } : null,
+    };
+  }
+
+  let mutedChats = _normalizeMutedChats(window.SDH_DATA?.mutedChats);
+
+  function getChatMuteInfo(target, isGroup = false) {
+    if (!target) return null;
+    let info = null;
+    let expireBucket = null;
+    let expireKey = null;
+
+    if (isGroup || String(target).startsWith('group_')) {
+      const gKey = String(target).replace('group_', '');
+      info = mutedChats.group[gKey] || null;
+      expireBucket = mutedChats.group;
+      expireKey = gKey;
+    } else if (target === 'saved' || _isSelfChat(target)) {
+      info = mutedChats.saved || null;
+      expireBucket = 'saved';
+    } else {
+      info = mutedChats.direct[target] || null;
+      expireBucket = mutedChats.direct;
+      expireKey = target;
+    }
+
+    if (info && info.muted_until) {
+      const untilMs = new Date(info.muted_until).getTime();
+      if (!isNaN(untilMs) && untilMs <= Date.now()) {
+        if (expireBucket === 'saved') {
+          mutedChats.saved = null;
+        } else if (expireBucket && expireKey) {
+          delete expireBucket[expireKey];
+        }
+        info = null;
+      }
+    }
+    return info;
+  }
+
+  function isChatMuted(target, isGroup = false) {
+    return Boolean(getChatMuteInfo(target, isGroup));
+  }
+
+  function _doesMessageMentionMe(data, isGroup = false) {
+    const me = (window.SDH_DATA?.currentUser || '').trim().toLowerCase();
+    const rawText = (data && data.message_type === 'text' && typeof data.message === 'string') ? data.message : '';
+    if (!me || !rawText) return false;
+    const mentionRegex = /@([a-zA-Z0-9_.-]+)/g;
+    let match;
+    while ((match = mentionRegex.exec(rawText)) !== null) {
+      const token = (match[1] || '').replace(/[.,!?:;]+$/, '').toLowerCase();
+      if (!token) continue;
+      if (token === me) return true;
+      if (isGroup && token === 'all') return true;
+    }
+    return false;
+  }
+
+  function _shouldNotifyForIncoming(data, chatTarget, isGroup = false) {
+    const isMention = _doesMessageMentionMe(data, isGroup);
+    const muteInfo = getChatMuteInfo(chatTarget, isGroup);
+    if (!muteInfo) {
+      return { allowSound: true, allowPopup: true, isMention };
+    }
+    if (muteInfo.notify_on_mention && isMention) {
+      return { allowSound: true, allowPopup: true, isMention: true };
+    }
+    return { allowSound: false, allowPopup: false, isMention };
+  }
+
+  function _syncMuteIndicators() {
+    document.querySelectorAll('#dmsContainer [data-username]').forEach(el => {
+      const uname = el.dataset.username;
+      const badge = document.getElementById(`mute-badge-${uname}`);
+      if (!badge) return;
+      const muted = isChatMuted(uname, false);
+      badge.classList.toggle('hidden', !muted);
+      badge.style.display = muted ? 'inline-flex' : 'none';
+    });
+
+    document.querySelectorAll('#groupsContainer [data-groupid]').forEach(el => {
+      const gid = el.dataset.groupid;
+      const badge = document.getElementById(`mute-badge-group_${gid}`);
+      if (!badge) return;
+      const muted = isChatMuted(gid, true);
+      badge.classList.toggle('hidden', !muted);
+      badge.style.display = muted ? 'inline-flex' : 'none';
+    });
+
+    const headerMute = document.getElementById('chatHeaderMuteBadge');
+    const muteBtn = document.getElementById('muteNotificationsBtn');
+    const muteBtnText = document.getElementById('muteNotificationsBtnText');
+    const isGroup = Boolean(activeUser && activeUser.startsWith('group_'));
+    const isSelf = Boolean(activeUser && !isGroup && _isSelfChat(activeUser));
+
+    if (muteBtn) {
+      muteBtn.classList.toggle('hidden', !activeUser || isSelf);
+    }
+
+    const activeMuteInfo = activeUser && !isSelf ? getChatMuteInfo(activeUser, isGroup) : null;
+    if (headerMute) {
+      headerMute.classList.toggle('hidden', !activeMuteInfo);
+      headerMute.style.display = activeMuteInfo ? 'inline-flex' : 'none';
+    }
+    if (muteBtnText) {
+      muteBtnText.textContent = activeMuteInfo ? 'Muted (Manage)' : 'Mute Notifications';
+    }
+  }
+
   function isChatPinned(target, isGroup = false) {
     if (!target) return false;
     if (isGroup) {
@@ -1219,6 +1335,12 @@ SDH.Chat = (() => {
             <div class="flex items-center justify-between gap-2">
               <span class="sdh-user-name text-sm font-semibold truncate" style="color:var(--c-text)">${displayName}</span>
               <div class="flex items-center gap-1.5 flex-shrink-0">
+                <span id="mute-badge-${username}" class="sdh-mute-badge ${isChatMuted(username, false) ? '' : 'hidden'} flex-shrink-0 text-divine-muted/70" ${isChatMuted(username, false) ? '' : 'style="display: none !important;"'} title="Notifications muted">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/>
+                  </svg>
+                </span>
                 <span id="pin-badge-${username}" class="sdh-pin-badge ${isPinned ? '' : 'hidden'} flex-shrink-0" ${isPinned ? '' : 'style="display: none !important;"'} title="Pinned chat">
                   <svg class="w-3 h-3" viewBox="0 0 16 16" fill="currentColor">
                     <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.13 3.13a5.922 5.922 0 0 1 .16 1.013c.046.702-.032 1.487-.445 2.188a.5.5 0 0 1-.765.115l-3.29-3.29-3.793 3.793a.5.5 0 0 1-.707-.707l3.793-3.793-3.29-3.29a.5.5 0 0 1 .115-.765c.701-.413 1.486-.491 2.188-.445.334.022.68.08 1.013.16l3.13-3.13a4.015 4.015 0 0 1-.04-.46c0-.43.109-1.023.589-1.503a.5.5 0 0 1 .353-.146z"/>
@@ -1438,40 +1560,53 @@ SDH.Chat = (() => {
         updateUnreadBadge(chatTarget);
         updateDocumentTitle();
 
-        const isLocked = window.SDH?.ChatLock?.isChatLocked?.(chatTarget, isGroupMsg);
-        let notifTitle = isGroupMsg ? `New message in Group` : `New message from ${data.sender}`;
-        if (isGroupMsg && data.sender) notifTitle = `New message from ${data.sender} in Group`;
-        let previewText = data.message_type === 'text'
-          ? (data.message || 'New message')
-          : (data.message_type === 'location'
-            ? (data.location?.is_live || data.is_live_location ? '🔴 Live Location' : '📍 Current Location')
-            : `📎 ${data.original_filename || 'File'}`);
+        const notifyPolicy = _shouldNotifyForIncoming(data, chatTarget, isGroupMsg);
 
-        if (isLocked && !window.SDH?.ChatLock?.isUnlocked?.()) {
-          notifTitle = '🔒 Locked Chat';
-          previewText = 'New message';
+        if (notifyPolicy.allowPopup) {
+          const isLocked = window.SDH?.ChatLock?.isChatLocked?.(chatTarget, isGroupMsg);
+          let notifTitle = isGroupMsg ? `New message in Group` : `New message from ${data.sender}`;
+          if (notifyPolicy.isMention) {
+            notifTitle = isGroupMsg
+              ? `🔔 ${data.sender} mentioned you in Group`
+              : `🔔 ${data.sender} mentioned you`;
+          } else if (isGroupMsg && data.sender) {
+            notifTitle = `New message from ${data.sender} in Group`;
+          }
+          let previewText = data.message_type === 'text'
+            ? (data.message || 'New message')
+            : (data.message_type === 'location'
+              ? (data.location?.is_live || data.is_live_location ? '🔴 Live Location' : '📍 Current Location')
+              : `📎 ${data.original_filename || 'File'}`);
+
+          if (isLocked && !window.SDH?.ChatLock?.isUnlocked?.()) {
+            notifTitle = '🔒 Locked Chat';
+            previewText = 'New message';
+          }
+
+          const clickHandler = () => {
+            if (isGroupMsg) {
+              if (typeof selectGroup === 'function') selectGroup(data.group_id);
+            } else {
+              selectUser(data.sender, data.sender_id || null);
+            }
+          };
+
+          Notif.show(
+            notifTitle,
+            previewText,
+            `sdh-${chatTarget}`,
+            clickHandler
+          );
+
+          showToast(`${notifTitle}: ${previewText}`, 'info', clickHandler);
+        }
+        if (notifyPolicy.allowSound) {
+          playNotificationSound();
         }
 
-        const clickHandler = () => {
-          if (isGroupMsg) {
-            if (typeof selectGroup === 'function') selectGroup(data.group_id);
-          } else {
-            selectUser(data.sender, data.sender_id || null);
-          }
-        };
-
-        Notif.show(
-          notifTitle,
-          previewText,
-          `sdh-${chatTarget}`,
-          clickHandler
-        );
-
-        showToast(`${notifTitle}: ${previewText}`, 'info', clickHandler);
-        playNotificationSound();
-
         // Move contact or group to top only if not locked
-        if (!isLocked) {
+        const isLockedForOrder = window.SDH?.ChatLock?.isChatLocked?.(chatTarget, isGroupMsg);
+        if (!isLockedForOrder) {
           if (isGroupMsg) {
             _moveGroupToTop(data.group_id);
           } else {
@@ -1532,9 +1667,14 @@ SDH.Chat = (() => {
     scrollToBottom();
 
     if (!isFromMe) {
-      playNotificationSound();
-      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
-        const notifTitle = isGroupMsg ? `New message in Group` : `New message from ${data.sender}`;
+      const notifyPolicy = _shouldNotifyForIncoming(data, chatTarget, isGroupMsg);
+      if (notifyPolicy.allowSound) {
+        playNotificationSound();
+      }
+      if ((document.visibilityState !== 'visible' || !document.hasFocus()) && notifyPolicy.allowPopup) {
+        const notifTitle = notifyPolicy.isMention
+          ? (isGroupMsg ? `🔔 ${data.sender} mentioned you in Group` : `🔔 ${data.sender} mentioned you`)
+          : (isGroupMsg ? `New message in Group` : `New message from ${data.sender}`);
         const previewText = data.message_type === 'text'
           ? (data.message || 'New message')
           : (data.message_type === 'location'
@@ -1640,13 +1780,18 @@ SDH.Chat = (() => {
       updateUnreadBadge(data.sender);
       updateDocumentTitle();
 
-      const notifTitle = `New file from ${data.sender}`;
-      const previewText = `📎 ${data.original_filename || 'File'}`;
-      const clickHandler = () => selectUser(data.sender, data.sender_id || null);
+      const notifyPolicy = _shouldNotifyForIncoming(data, data.sender, false);
+      if (notifyPolicy.allowPopup) {
+        const notifTitle = `New file from ${data.sender}`;
+        const previewText = `📎 ${data.original_filename || 'File'}`;
+        const clickHandler = () => selectUser(data.sender, data.sender_id || null);
 
-      Notif.show(notifTitle, previewText, `sdh-${data.sender}`, clickHandler);
-      showToast(`${notifTitle}: ${previewText}`, 'info', clickHandler);
-      playNotificationSound();
+        Notif.show(notifTitle, previewText, `sdh-${data.sender}`, clickHandler);
+        showToast(`${notifTitle}: ${previewText}`, 'info', clickHandler);
+      }
+      if (notifyPolicy.allowSound) {
+        playNotificationSound();
+      }
 
       const targetItem = document.getElementById(`user-item-${data.sender}`);
       if (targetItem) {
@@ -1683,8 +1828,11 @@ SDH.Chat = (() => {
     });
     scrollToBottom();
 
-    playNotificationSound();
-    if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+    const activeFileNotify = _shouldNotifyForIncoming(data, data.sender, false);
+    if (activeFileNotify.allowSound) {
+      playNotificationSound();
+    }
+    if ((document.visibilityState !== 'visible' || !document.hasFocus()) && activeFileNotify.allowPopup) {
       const previewText = isViewOnce
         ? (data.message_type === 'video' ? '① Video' : '① Photo')
         : `📎 ${data.original_filename || 'File'}`;
@@ -2359,6 +2507,7 @@ SDH.Chat = (() => {
     document.getElementById('callButtons')?.classList.add('hidden');
     document.getElementById('inputBar')?.classList.add('hidden');
     document.getElementById('chatHeaderPinBadge')?.classList.add('hidden');
+    _syncMuteIndicators();
     document.getElementById('kebabUserOptions')?.classList.add('hidden');
     document.getElementById('kebabGroupOptions')?.classList.add('hidden');
     document.getElementById('kebabDropdown')?.classList.add('hidden');
@@ -4361,6 +4510,7 @@ SDH.Chat = (() => {
       document.getElementById('kebabDividerBottom')?.classList.remove('hidden');
     }
     document.getElementById('callButtons')?.classList.remove('hidden');
+    _syncMuteIndicators();
     const container = document.getElementById('messagesContainer');
     if (container) container.innerHTML = `
         <div class="flex items-center justify-center py-8">
@@ -5576,6 +5726,11 @@ SDH.Chat = (() => {
       const delModal = document.getElementById('multiDeleteModal');
       if (delModal && !delModal.classList.contains('hidden')) {
         delModal.classList.add('hidden');
+        return;
+      }
+      const muteModal = document.getElementById('muteNotificationsModal');
+      if (muteModal && !muteModal.classList.contains('hidden')) {
+        closeMuteModal();
         return;
       }
       if (selectedMessages.size > 0) {
@@ -8067,6 +8222,141 @@ SDH.Chat = (() => {
     }
   }
 
+  function _mutePayloadForActive() {
+    if (!activeUser) return null;
+    if (activeUser.startsWith('group_')) {
+      return { chatType: 'group', targetId: activeUser.replace('group_', ''), isGroup: true };
+    }
+    if (_isSelfChat(activeUser)) {
+      return { chatType: 'saved', targetId: 'saved', isGroup: false };
+    }
+    return { chatType: 'direct', targetId: activeUser, isGroup: false };
+  }
+
+  function openMuteModal() {
+    const infoTarget = _mutePayloadForActive();
+    if (!infoTarget || infoTarget.chatType === 'saved') return;
+
+    const modal = document.getElementById('muteNotificationsModal');
+    if (!modal) return;
+    const currentMute = getChatMuteInfo(activeUser, infoTarget.isGroup);
+    const subtitleEl = document.getElementById('muteModalSubtitle');
+    const unmuteBtn = document.getElementById('muteUnmuteBtn');
+    const saveBtn = document.getElementById('muteSaveBtn');
+    const mentionCb = document.getElementById('muteNotifyOnMentionCb');
+
+    const selectedDuration = currentMute?.duration || '8h';
+    document.querySelectorAll('input[name="mute_duration"]').forEach(r => {
+      r.checked = (r.value === selectedDuration);
+    });
+    if (mentionCb) {
+      mentionCb.checked = currentMute ? Boolean(currentMute.notify_on_mention) : true;
+    }
+
+    if (subtitleEl) {
+      if (currentMute) {
+        if (currentMute.muted_until) {
+          const untilDate = new Date(currentMute.muted_until);
+          const untilStr = isNaN(untilDate.getTime())
+            ? 'later'
+            : untilDate.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          subtitleEl.textContent = `Currently muted until ${untilStr}. Update duration or unmute below.`;
+        } else {
+          subtitleEl.textContent = 'Currently muted always. Update settings or unmute below.';
+        }
+      } else {
+        subtitleEl.textContent = 'Choose how long to mute notifications for this chat.';
+      }
+    }
+
+    if (unmuteBtn) unmuteBtn.classList.toggle('hidden', !currentMute);
+    if (saveBtn) {
+      const span = saveBtn.querySelector('span');
+      if (span) span.textContent = currentMute ? 'Update' : 'Mute';
+    }
+    modal.classList.remove('hidden');
+  }
+
+  function closeMuteModal() {
+    document.getElementById('muteNotificationsModal')?.classList.add('hidden');
+  }
+
+  async function saveMuteSetting() {
+    const target = _mutePayloadForActive();
+    if (!target) return;
+    const checked = document.querySelector('input[name="mute_duration"]:checked');
+    const duration = checked ? checked.value : '8h';
+    const notifyOnMention = Boolean(document.getElementById('muteNotifyOnMentionCb')?.checked);
+
+    try {
+      const res = await fetch(window.SDH_DATA?.chatMuteSetUrl || '/messaging/api/chat-mute/set/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': _getCsrfToken(),
+        },
+        body: JSON.stringify({
+          chat_type: target.chatType,
+          target_id: target.targetId,
+          muted: true,
+          duration,
+          notify_on_mention: notifyOnMention,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        showToast(data.error || 'Failed to update mute notifications.', 'error');
+        return;
+      }
+      if (data.muted_chats) {
+        mutedChats = _normalizeMutedChats(data.muted_chats);
+      }
+      _syncMuteIndicators();
+      closeMuteModal();
+      const durLabel = duration === '8h' ? '8 hours' : (duration === '1w' ? '1 week' : 'always');
+      showToast(
+        notifyOnMention
+          ? `Muted (${durLabel}) • @mentions will still notify ✓`
+          : `Notifications muted (${durLabel}) ✓`,
+        'success'
+      );
+    } catch (err) {
+      showToast('Error updating mute settings.', 'error');
+    }
+  }
+
+  async function unmuteCurrentChat() {
+    const target = _mutePayloadForActive();
+    if (!target) return;
+    try {
+      const res = await fetch(window.SDH_DATA?.chatMuteSetUrl || '/messaging/api/chat-mute/set/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': _getCsrfToken(),
+        },
+        body: JSON.stringify({
+          chat_type: target.chatType,
+          target_id: target.targetId,
+          muted: false,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        showToast(data.error || 'Failed to unmute notifications.', 'error');
+        return;
+      }
+      if (data.muted_chats) {
+        mutedChats = _normalizeMutedChats(data.muted_chats);
+      }
+      _syncMuteIndicators();
+      closeMuteModal();
+      showToast('Notifications unmuted ✓', 'success');
+    } catch (err) {
+      showToast('Error unmuting notifications.', 'error');
+    }
+  }
+
   // ── Group Functions ────────────────────────────────────────────────────────
 
   function toggleKebabMenu() {
@@ -8424,6 +8714,7 @@ SDH.Chat = (() => {
     document.getElementById('kebabGroupOptions')?.classList.remove('hidden');
     const viewProf = document.getElementById('kebabViewProfileText');
     if (viewProf) viewProf.textContent = 'Group Info';
+    _syncMuteIndicators();
 
     const container = document.getElementById('messagesContainer');
     if (container) container.innerHTML = `
@@ -9085,6 +9376,12 @@ SDH.Chat = (() => {
     openRetentionModal,
     closeRetentionModal,
     saveRetentionSetting,
+    openMuteModal,
+    closeMuteModal,
+    saveMuteSetting,
+    unmuteCurrentChat,
+    isChatMuted,
+    getChatMuteInfo,
     getActiveUser: () => activeUser,
     getActiveUserId: () => activeUserId,
     _resetConversationPanel,

@@ -1270,7 +1270,7 @@ class WebSocketSecurityTests(TransactionTestCase):
 
         # CSS fallback clamp + updated script cache-busters
         self.assertIn('max-width: calc(100vw - 1.5rem) !important;', chat_html)
-        self.assertIn("js/chat.js' %}?v=9.6", chat_html)
+        self.assertIn("js/chat.js' %}?v=9.7", chat_html)
         self.assertIn("js/mediaViewer.js' %}?v=1.8", chat_html)
 
     def test_frameless_bubble_right_alignment_and_realtime_clear_chat(self):
@@ -1440,7 +1440,7 @@ class WebSocketSecurityTests(TransactionTestCase):
             'id="forwardMessageModal"',
             'id="multiDeleteModal"',
             '.sdh-msg-row.sdh-msg-selected',
-            "js/chat.js' %}?v=9.6",
+            "js/chat.js' %}?v=9.7",
             "js/fileUpload.js' %}?v=2.4",
             "js/locationShare.js' %}?v=2.7",
         ):
@@ -1706,3 +1706,132 @@ class WebSocketSecurityTests(TransactionTestCase):
             async_to_sync(scenario)()
         finally:
             connections.close_all()
+
+    def test_mute_notifications_durations_and_mention_bypass(self):
+        """Verify right-corner Mute Notifications options (8h, 1w, always, @mention bypass), persistence, expiry, and UI wiring."""
+        from messaging.models import MutedChat
+
+        base_dir = settings.BASE_DIR.parent
+        chat_js = (base_dir / 'frontend/static/js/chat.js').read_text(encoding='utf-8')
+        chat_html = (base_dir / 'frontend/templates/messaging/chat.html').read_text(encoding='utf-8')
+
+        for token in (
+            'id="muteNotificationsBtn"',
+            'id="muteNotificationsModal"',
+            'id="chatHeaderMuteBadge"',
+            'name="mute_duration" value="8h"',
+            'name="mute_duration" value="1w"',
+            'name="mute_duration" value="always"',
+            'id="muteNotifyOnMentionCb"',
+            'id="muteUnmuteBtn"',
+            'sdh-muted-chats-data',
+            "js/chat.js' %}?v=9.7",
+        ):
+            self.assertIn(token, chat_html)
+
+        for token in (
+            'function getChatMuteInfo(',
+            'function isChatMuted(',
+            'function _doesMessageMentionMe(',
+            'function _shouldNotifyForIncoming(',
+            'function openMuteModal()',
+            'function saveMuteSetting()',
+            'function unmuteCurrentChat()',
+        ):
+            self.assertIn(token, chat_js)
+
+        alice = User.objects.create_user(username='mute_alice', email='ma@example.com', password='Password!99')
+        bob = User.objects.create_user(username='mute_bob', email='mb@example.com', password='Password!99')
+        outsider = User.objects.create_user(username='mute_out', email='mo@example.com', password='Password!99')
+        for u in (alice, bob, outsider):
+            UserProfile.objects.get_or_create(user=u)
+
+        grp = Group.objects.create(name='Muted Group', created_by=alice)
+        GroupMembership.objects.create(group=grp, user=alice, role=GroupMembership.ROLE_OWNER)
+        GroupMembership.objects.create(group=grp, user=bob, role=GroupMembership.ROLE_MEMBER)
+
+        alice_client = Client()
+        outsider_client = Client()
+        self.assertEqual(alice_client.post(reverse('users:login'), {'username': 'mute_alice', 'password': 'Password!99'}).status_code, 302)
+        self.assertEqual(outsider_client.post(reverse('users:login'), {'username': 'mute_out', 'password': 'Password!99'}).status_code, 302)
+
+        # Invalid duration rejected cleanly
+        r_bad = alice_client.post(
+            reverse('messaging:set_chat_mute'),
+            data=json.dumps({'chat_type': 'direct', 'target_id': bob.username, 'muted': True, 'duration': '99y'}),
+            content_type='application/json',
+        )
+        self.assertEqual(r_bad.status_code, 400)
+
+        # Non-member cannot mute a group
+        r_forbidden = outsider_client.post(
+            reverse('messaging:set_chat_mute'),
+            data=json.dumps({'chat_type': 'group', 'target_id': grp.id, 'muted': True, 'duration': '8h'}),
+            content_type='application/json',
+        )
+        self.assertEqual(r_forbidden.status_code, 403)
+
+        # Mute DM for 8 hours with mention bypass ON
+        before_8h = timezone.now()
+        r_dm_8h = alice_client.post(
+            reverse('messaging:set_chat_mute'),
+            data=json.dumps({'chat_type': 'direct', 'target_id': bob.username, 'muted': True, 'duration': '8h', 'notify_on_mention': True}),
+            content_type='application/json',
+        )
+        self.assertEqual(r_dm_8h.status_code, 200)
+        d_dm = r_dm_8h.json()
+        self.assertTrue(d_dm['is_muted'])
+        self.assertEqual(d_dm['duration'], '8h')
+        self.assertTrue(d_dm['notify_on_mention'])
+        dm_rec = MutedChat.objects.get(user=alice, muted_user=bob)
+        delta_h = (dm_rec.muted_until - before_8h).total_seconds() / 3600.0
+        self.assertTrue(7.9 <= delta_h <= 8.1)
+
+        # Mute Group for 1 week then update to Always + mention-only OFF -> checks GroupMembership.muted sync
+        r_grp_1w = alice_client.post(
+            reverse('messaging:set_chat_mute'),
+            data=json.dumps({'chat_type': 'group', 'target_id': grp.id, 'muted': True, 'duration': '1w', 'notify_on_mention': True}),
+            content_type='application/json',
+        )
+        self.assertEqual(r_grp_1w.status_code, 200)
+        grp_rec = MutedChat.objects.get(user=alice, muted_group=grp)
+        self.assertTrue(6.9 <= (grp_rec.muted_until - timezone.now()).total_seconds() / 86400.0 <= 7.1)
+        self.assertTrue(GroupMembership.objects.get(group=grp, user=alice).muted)
+
+        r_grp_always = alice_client.post(
+            reverse('messaging:set_chat_mute'),
+            data=json.dumps({'chat_type': 'group', 'target_id': grp.id, 'muted': True, 'duration': 'always', 'notify_on_mention': False}),
+            content_type='application/json',
+        )
+        self.assertEqual(r_grp_always.status_code, 200)
+        grp_rec.refresh_from_db()
+        self.assertIsNone(grp_rec.muted_until)
+        self.assertEqual(grp_rec.duration, 'always')
+        self.assertFalse(grp_rec.notify_on_mention)
+
+        # Verify chat_view renders muted state & modal
+        page = alice_client.get(reverse('messaging:chat'))
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode('utf-8')
+        self.assertIn('id="muteNotificationsModal"', html)
+        self.assertIn('"mute_bob"', html)
+
+        # Expired timed mute auto-prunes in serialize_map_for_user and get_muted_chats_status
+        dm_rec.muted_until = timezone.now() - timedelta(minutes=1)
+        dm_rec.save(update_fields=['muted_until'])
+        r_status = alice_client.get(reverse('messaging:get_muted_chats_status'))
+        self.assertEqual(r_status.status_code, 200)
+        m_map = r_status.json()['muted_chats']
+        self.assertNotIn(bob.username, m_map['direct'])
+        self.assertIn(str(grp.id), m_map['group'])
+
+        # Unmuting group removes MutedChat and clears GroupMembership.muted
+        r_unmute = alice_client.post(
+            reverse('messaging:set_chat_mute'),
+            data=json.dumps({'chat_type': 'group', 'target_id': grp.id, 'muted': False}),
+            content_type='application/json',
+        )
+        self.assertEqual(r_unmute.status_code, 200)
+        self.assertFalse(r_unmute.json()['is_muted'])
+        self.assertFalse(MutedChat.objects.filter(user=alice, muted_group=grp).exists())
+        self.assertFalse(GroupMembership.objects.get(group=grp, user=alice).muted)

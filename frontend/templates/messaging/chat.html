@@ -1157,6 +1157,7 @@
 {{ pinned_users|json_script:"sdh-pinned-users-data" }}
 {{ pinned_user_ids|json_script:"sdh-pinned-user-ids-data" }}
 {{ pinned_group_ids|json_script:"sdh-pinned-group-ids-data" }}
+{{ muted_chats_json|json_script:"sdh-muted-chats-data" }}
 
 <!-- Hidden data for JS -->
 <script>
@@ -1223,6 +1224,10 @@
     pinnedChatsCount: {{ pinned_chats_count|default:0 }},
     chatPinToggleUrl: "{% url 'messaging:toggle_chat_pin' %}",
     chatPinStatusUrl: "{% url 'messaging:get_pinned_chats_status' %}",
+    // Mute Notifications Data
+    mutedChats: JSON.parse(document.getElementById('sdh-muted-chats-data')?.textContent || '{}'),
+    chatMuteSetUrl: "{% url 'messaging:set_chat_mute' %}",
+    chatMuteStatusUrl: "{% url 'messaging:get_muted_chats_status' %}",
     e2ePublicKeySaveUrl: "{% url 'messaging:e2e_save_public_key' %}",
     e2ePublicKeyGetUrl: "/messaging/api/e2e/public-key/",
     hasCloudinary: {{ has_cloudinary|yesno:"true,false" }},
@@ -1449,6 +1454,12 @@
                   {{ group.name }}
                 </span>
                 <div class="flex items-center gap-1.5 flex-shrink-0">
+                  <span id="mute-badge-group_{{ group.id }}" class="sdh-mute-badge {% if not group.is_muted %}hidden{% endif %} flex-shrink-0 text-divine-muted/70" {% if not group.is_muted %}style="display: none !important;"{% endif %} title="Notifications muted">
+                    <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/>
+                    </svg>
+                  </span>
                   <span id="pin-badge-group_{{ group.id }}" class="sdh-pin-badge {% if not group.is_pinned %}hidden{% endif %} flex-shrink-0" {% if not group.is_pinned %}style="display: none !important;"{% endif %} title="Pinned group">
                     <svg class="w-3 h-3" viewBox="0 0 16 16" fill="currentColor">
                       <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.13 3.13a5.922 5.922 0 0 1 .16 1.013c.046.702-.032 1.487-.445 2.188a.5.5 0 0 1-.765.115l-3.29-3.29-3.793 3.793a.5.5 0 0 1-.707-.707l3.793-3.793-3.29-3.29a.5.5 0 0 1 .115-.765c.701-.413 1.486-.491 2.188-.445.334.022.68.08 1.013.16l3.13-3.13a4.015 4.015 0 0 1-.04-.46c0-.43.109-1.023.589-1.503a.5.5 0 0 1 .353-.146z"/>
@@ -1582,6 +1593,13 @@
                   {% if item.is_self_chat %}Saved Messages{% else %}{{ item.user.username }}{% endif %}
                 </span>
                 <div class="flex items-center gap-1.5 flex-shrink-0">
+                  <!-- Mute badge indicator -->
+                  <span id="mute-badge-{{ item.user.username }}" class="sdh-mute-badge {% if not item.is_muted %}hidden{% endif %} flex-shrink-0 text-divine-muted/70" {% if not item.is_muted %}style="display: none !important;"{% endif %} title="Notifications muted">
+                    <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/>
+                    </svg>
+                  </span>
                   <!-- Pin badge indicator -->
                   <span id="pin-badge-{{ item.user.username }}" class="sdh-pin-badge {% if not item.is_pinned %}hidden{% endif %} flex-shrink-0" {% if not item.is_pinned %}style="display: none !important;"{% endif %} title="Pinned chat">
                     <svg class="w-3 h-3" viewBox="0 0 16 16" fill="currentColor">
@@ -1791,6 +1809,12 @@
                     <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.13 3.13a5.922 5.922 0 0 1 .16 1.013c.046.702-.032 1.487-.445 2.188a.5.5 0 0 1-.765.115l-3.29-3.29-3.793 3.793a.5.5 0 0 1-.707-.707l3.793-3.793-3.29-3.29a.5.5 0 0 1 .115-.765c.701-.413 1.486-.491 2.188-.445.334.022.68.08 1.013.16l3.13-3.13a4.015 4.015 0 0 1-.04-.46c0-.43.109-1.023.589-1.503a.5.5 0 0 1 .353-.146z"/>
                   </svg>
                 </span>
+                <span id="chatHeaderMuteBadge" class="hidden flex-shrink-0 text-divine-muted/80" style="display: none !important;" title="Notifications muted">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/>
+                  </svg>
+                </span>
               </div>
               <p id="chatTypingStatus" class="text-xs mt-0.5 truncate" style="color:var(--c-muted)">
                 Choose someone to start messaging
@@ -1901,6 +1925,18 @@
                     d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                 </svg>
                 <span id="kebabViewProfileText">View Profile</span>
+              </button>
+
+              <!-- Mute / Unmute Notifications -->
+              <button id="muteNotificationsBtn" onclick="SDH.Chat.openMuteModal(); SDH.Chat.toggleKebabMenu();"
+                class="sdh-kebab-item w-full flex items-center gap-3 px-4 py-3 text-sm text-divine-text hover:bg-divine-surface transition-colors">
+                <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+                </svg>
+                <span id="muteNotificationsBtnText" class="truncate">Mute Notifications</span>
               </button>
 
               <div class="h-px bg-divine-border/50 mx-3"></div>
@@ -4465,6 +4501,83 @@
   </div>
 </div>
 
+<!-- Mute Notifications Modal -->
+<div id="muteNotificationsModal"
+  class="hidden fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+  onclick="if(event.target===this)SDH.Chat.closeMuteModal()">
+  <div
+    class="bg-divine-card text-divine-text border border-divine-border rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-msg-appear">
+    <div class="px-6 py-4 border-b border-divine-border flex justify-between items-center bg-divine-surface">
+      <h3 class="text-base sm:text-lg font-bold flex items-center gap-2">
+        <svg class="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+            d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+            d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+        </svg>
+        <span>Mute Notifications</span>
+      </h3>
+      <button type="button" onclick="SDH.Chat.closeMuteModal()"
+        class="text-divine-muted hover:text-divine-text transition-colors p-1 rounded-full hover:bg-divine-text/10"
+        aria-label="Close mute notifications popup">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="p-6 space-y-4">
+      <p id="muteModalSubtitle" class="text-xs sm:text-sm text-divine-muted leading-relaxed">
+        Choose how long to mute notifications for this chat.
+      </p>
+
+      <div class="space-y-2">
+        <label
+          class="flex items-center gap-3 p-3 rounded-xl border border-divine-border hover:border-divine-gold/50 cursor-pointer transition-colors bg-divine-surface">
+          <input type="radio" name="mute_duration" value="8h" checked
+            class="text-divine-gold bg-divine-surface border-divine-border focus:ring-divine-gold focus:ring-offset-divine-card w-4 h-4">
+          <span class="text-sm font-medium">8 Hours</span>
+        </label>
+        <label
+          class="flex items-center gap-3 p-3 rounded-xl border border-divine-border hover:border-divine-gold/50 cursor-pointer transition-colors bg-divine-surface">
+          <input type="radio" name="mute_duration" value="1w"
+            class="text-divine-gold bg-divine-surface border-divine-border focus:ring-divine-gold focus:ring-offset-divine-card w-4 h-4">
+          <span class="text-sm font-medium">1 Week</span>
+        </label>
+        <label
+          class="flex items-center gap-3 p-3 rounded-xl border border-divine-border hover:border-divine-gold/50 cursor-pointer transition-colors bg-divine-surface">
+          <input type="radio" name="mute_duration" value="always"
+            class="text-divine-gold bg-divine-surface border-divine-border focus:ring-divine-gold focus:ring-offset-divine-card w-4 h-4">
+          <span class="text-sm font-medium">Always</span>
+        </label>
+      </div>
+
+      <label
+        class="flex items-start gap-3 p-3.5 rounded-xl border border-amber-500/25 bg-amber-500/10 cursor-pointer transition-colors">
+        <input id="muteNotifyOnMentionCb" type="checkbox" checked
+          class="mt-0.5 rounded text-divine-gold border-divine-border focus:ring-divine-gold w-4 h-4 flex-shrink-0">
+        <div class="min-w-0">
+          <span class="block text-xs sm:text-sm font-semibold text-divine-text">Only notify when mentioned (@)</span>
+          <span class="block text-[11px] text-divine-muted mt-0.5 leading-snug">
+            Silence regular messages, and notify me only when someone tags me with @username or @all.
+          </span>
+        </div>
+      </label>
+    </div>
+
+    <div class="px-6 py-4 bg-divine-surface border-t border-divine-border flex items-center justify-between gap-2">
+      <button id="muteUnmuteBtn" type="button" onclick="SDH.Chat.unmuteCurrentChat()"
+        class="hidden sdh-liquid-btn btn-danger !py-2 !px-3.5 text-xs"><span>Unmute</span></button>
+      <div class="flex items-center gap-2 ml-auto">
+        <button type="button" onclick="SDH.Chat.closeMuteModal()"
+          class="sdh-liquid-btn btn-secondary !py-2 !px-4 text-xs sm:text-sm"><span>Cancel</span></button>
+        <button id="muteSaveBtn" type="button" onclick="SDH.Chat.saveMuteSetting()"
+          class="sdh-liquid-btn btn-ancient !py-2 !px-5 text-xs sm:text-sm"><span>Mute</span></button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <style>
   /* STRICTLY PREVENT the entire background page from scrolling upward when typing or receiving messages */
   body,
@@ -4997,7 +5110,7 @@
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="{% static 'js/locationShare.js' %}?v=2.7"></script>
-<script src="{% static 'js/chat.js' %}?v=9.6"></script>
+<script src="{% static 'js/chat.js' %}?v=9.7"></script>
 <script src="{% static 'js/moments.js' %}?v=3.3"></script>
 <script src="{% static 'js/fileUpload.js' %}?v=2.4"></script>
 <script src="{% static 'js/mediaViewer.js' %}?v=1.8"></script>

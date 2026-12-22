@@ -976,3 +976,105 @@ class PinnedChat(models.Model):
         return f"{self.user.username} pinned {target} at {self.pinned_at}"
 
 
+class MutedChat(models.Model):
+    """
+    Tracks notification mute preferences per user for direct chats or groups,
+    with timed/permanent durations and optional @mention notification bypass.
+    """
+    DURATION_8H = '8h'
+    DURATION_1W = '1w'
+    DURATION_ALWAYS = 'always'
+    DURATION_CHOICES = [
+        (DURATION_8H, '8 Hours'),
+        (DURATION_1W, '1 Week'),
+        (DURATION_ALWAYS, 'Always'),
+    ]
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='muted_chats',
+    )
+    muted_user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='+',
+    )
+    muted_group = models.ForeignKey(
+        'Group',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='+',
+    )
+    is_self_chat = models.BooleanField(default=False)
+    duration = models.CharField(
+        max_length=12,
+        choices=DURATION_CHOICES,
+        default=DURATION_ALWAYS,
+    )
+    muted_until = models.DateTimeField(null=True, blank=True)
+    notify_on_mention = models.BooleanField(
+        default=True,
+        help_text="If true, still notify the user when explicitly mentioned with @username or @all.",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Muted Chat'
+        verbose_name_plural = 'Muted Chats'
+        unique_together = [
+            ('user', 'muted_user'),
+            ('user', 'muted_group'),
+        ]
+        indexes = [
+            models.Index(fields=['user', 'muted_user']),
+            models.Index(fields=['user', 'muted_group']),
+            models.Index(fields=['muted_until']),
+        ]
+
+    def __str__(self):
+        target = "Saved Messages" if self.is_self_chat else (
+            self.muted_user.username if self.muted_user else (
+                self.muted_group.name if self.muted_group else "Unknown"
+            )
+        )
+        return f"{self.user.username} muted {target} ({self.duration})"
+
+    @classmethod
+    def serialize_map_for_user(cls, user):
+        """Prune expired timed mutes for `user` and return active mute config maps."""
+        now = timezone.now()
+        expired_qs = cls.objects.filter(user=user, muted_until__isnull=False, muted_until__lte=now)
+        if expired_qs.exists():
+            expired_group_ids = list(expired_qs.filter(muted_group__isnull=False).values_list('muted_group_id', flat=True))
+            expired_qs.delete()
+            if expired_group_ids:
+                GroupMembership.objects.filter(user=user, group_id__in=expired_group_ids).update(muted=False)
+
+        active = cls.objects.filter(user=user).select_related('muted_user', 'muted_group')
+        direct_map = {}
+        group_map = {}
+        saved_entry = None
+        for m in active:
+            payload = {
+                'duration': m.duration,
+                'muted_until': m.muted_until.isoformat() if m.muted_until else None,
+                'notify_on_mention': bool(m.notify_on_mention),
+            }
+            if m.is_self_chat:
+                saved_entry = payload
+            elif m.muted_group_id:
+                group_map[str(m.muted_group_id)] = payload
+            elif m.muted_user_id and m.muted_user:
+                direct_map[m.muted_user.username] = payload
+        return {
+            'direct': direct_map,
+            'group': group_map,
+            'saved': saved_entry,
+        }
+
+
+
