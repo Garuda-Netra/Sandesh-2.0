@@ -128,7 +128,7 @@ SDH.FileUpload = (() => {
    *
    * @returns {Promise<Object>} Server response JSON with message metadata.
    */
-   async function handleFileUpload(file, receiverUsername, onProgress, isViewOnce = false) {
+   async function handleFileUpload(file, receiverUsername, onProgress, isViewOnce = false, replyToId = null) {
     const _progress = typeof onProgress === 'function' ? onProgress : () => {};
 
     // ── Guard: file ──────────────────────────────────────────────────────────
@@ -144,6 +144,9 @@ SDH.FileUpload = (() => {
     form.append('message_type', _sdhMessageType(file.type));
     if (isViewOnce) {
       form.append('is_view_once', 'true');
+    }
+    if (replyToId) {
+      form.append('reply_to_id', String(replyToId));
     }
 
     const response = await fetch(_uploadUrl(), {
@@ -173,6 +176,7 @@ SDH.FileUpload = (() => {
         has_file:          true,
         is_view_once:      Boolean(data.is_view_once),
         view_once_opened:  false,
+        reply_to:          data.reply_to || null,
       });
     }
 

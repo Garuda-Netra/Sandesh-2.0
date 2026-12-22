@@ -291,11 +291,29 @@ def snapshot_field_file(field_file, *, mime_type='', message_type='', fallback_n
     }
 
 
+def _is_storage_path_referenced(raw_name):
+    """Return True if any active Message or GroupMessage row still points to `raw_name`."""
+    if not raw_name:
+        return False
+    clean = str(raw_name or '').replace('\\', '/').lstrip('/')
+    if not clean:
+        return False
+    try:
+        from .models import Message, GroupMessage
+        return (
+            Message.objects.filter(file=clean).exists()
+            or GroupMessage.objects.filter(file=clean).exists()
+        )
+    except Exception:
+        return False
+
+
 def delete_media_entries(entries, *, async_remote=True):
     """
     Delete snapshotted media assets: local disk files are removed synchronously,
     while remote Cloudinary deletions run in a daemon thread when async_remote=True
     so bulk chat clearing returns and broadcasts immediately.
+    Shared paths still referenced by forwarded copies are preserved.
     """
     remote_jobs = []
     cloud_name, api_key, api_secret = get_cloudinary_credentials()
@@ -304,6 +322,8 @@ def delete_media_entries(entries, *, async_remote=True):
         if not entry:
             continue
         raw_name = entry.get('raw_name') or ''
+        if _is_storage_path_referenced(raw_name):
+            continue
         local_path = entry.get('local_path')
         if local_path and os.path.isfile(local_path):
             try:
@@ -348,6 +368,9 @@ def delete_media_from_storage(field_file, *, mime_type='', message_type='', fall
 
     raw_name = str(getattr(field_file, 'name', '') or '')
     if not raw_name or raw_name == MOMENT_STORAGE_DELETED_MARKER:
+        return False
+
+    if _is_storage_path_referenced(raw_name):
         return False
 
     file_url = ''

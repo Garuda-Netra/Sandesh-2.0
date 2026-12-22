@@ -513,6 +513,10 @@ SDH.LocationShare = (function () {
     const comment = (commentInput ? commentInput.value.trim() : '') || '';
 
     const isGroup = activeTarget.startsWith('group_');
+    const replyToObj = (typeof window.SDH?.Chat?.getReplyTarget === 'function')
+      ? window.SDH.Chat.getReplyTarget()
+      : null;
+    const replyToId = replyToObj && replyToObj.id ? replyToObj.id : null;
 
     const expiresAtMs = Date.now() + (liveDuration || 3600) * 1000;
     const locPayload = {
@@ -536,7 +540,8 @@ SDH.LocationShare = (function () {
       location_address: locPayload.location_address,
       is_live: isLive,
       live_duration: isLive ? liveDuration : 0,
-      message: comment
+      message: comment,
+      reply_to_id: replyToId
     };
 
     // Optimistically render card in active chat
@@ -552,7 +557,8 @@ SDH.LocationShare = (function () {
         messageType: 'location',
         location: locPayload,
         timestamp: new Date().toISOString(),
-        messageId: tempId
+        messageId: tempId,
+        replyTo: replyToObj
       });
       SDH.Chat.scrollToBottom?.();
     }
@@ -572,6 +578,9 @@ SDH.LocationShare = (function () {
       });
 
       if (res.ok) {
+        if (replyToId && typeof SDH.Chat?.cancelReplyMessage === 'function') {
+          SDH.Chat.cancelReplyMessage();
+        }
         const respData = await res.json();
         const realId = respData.message_id;
         if (realId) {

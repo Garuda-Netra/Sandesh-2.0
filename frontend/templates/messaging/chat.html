@@ -969,6 +969,183 @@
   [data-theme="dark"] .msg-bubble-receiver .sdh-view-once-unopened:hover {
     background: rgba(255, 255, 255, 0.06);
   }
+
+  /* ── Message Selection Mode, Hold Interaction, Quoted Replies & Forwarded Tag ── */
+  .sdh-msg-row {
+    border-radius: 12px;
+    transition: background-color 0.16s ease, box-shadow 0.16s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .sdh-msg-row.sdh-msg-holding,
+  .sdh-selection-active .sdh-msg-row,
+  .sdh-selection-active .sdh-msg-row * {
+    -webkit-user-select: none !important;
+    user-select: none !important;
+    -webkit-touch-callout: none !important;
+  }
+
+  .sdh-msg-row.sdh-msg-holding {
+    background: rgba(212, 175, 55, 0.08);
+  }
+
+  .sdh-msg-row.sdh-msg-selected {
+    background: rgba(212, 175, 55, 0.15) !important;
+    box-shadow: inset 3px 0 0 #d4af37;
+  }
+
+  [data-theme="light"] .sdh-msg-row.sdh-msg-selected {
+    background: rgba(245, 158, 11, 0.14) !important;
+    box-shadow: inset 3px 0 0 #ea580c;
+  }
+
+  .sdh-selection-active .sdh-msg-row {
+    cursor: pointer;
+  }
+
+  .sdh-selection-active .msg-menu-wrap {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+
+  .msg-bubble-frameless .sdh-forwarded-tag {
+    padding: 4px 10px 2px 10px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.45);
+    color: #e2e8f0;
+    align-self: flex-start;
+  }
+
+  [data-theme="light"] .msg-bubble-frameless .sdh-forwarded-tag {
+    background: rgba(241, 245, 249, 0.92);
+    color: #475569;
+  }
+
+  .msg-bubble-frameless .sdh-reply-quote {
+    width: 100%;
+    max-width: 100%;
+    align-self: stretch;
+    box-sizing: border-box;
+    margin-bottom: 6px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #f8fafc;
+  }
+
+  [data-theme="light"] .msg-bubble-frameless .sdh-reply-quote {
+    background: rgba(248, 250, 252, 0.96);
+    color: #0f172a;
+    border: 1px solid rgba(203, 213, 225, 0.9);
+    border-left: 3px solid #ea580c;
+  }
+
+  .sdh-msg-select-indicator {
+    display: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 9999px;
+    border: 2px solid var(--c-muted);
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+    color: #fff;
+    background: transparent;
+  }
+
+  .sdh-selection-active .sdh-msg-select-indicator {
+    display: flex;
+  }
+
+  .sdh-msg-row.sdh-msg-selected .sdh-msg-select-indicator {
+    background: linear-gradient(135deg, #f59e0b, #ea580c);
+    border-color: #f59e0b;
+    box-shadow: 0 2px 8px rgba(234, 88, 12, 0.35);
+  }
+
+  .sdh-reply-quote {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 10px;
+    margin-bottom: 6px;
+    border-radius: 10px;
+    border-left: 3px solid #f59e0b;
+    background: rgba(0, 0, 0, 0.22);
+    cursor: pointer;
+    max-width: 100%;
+    min-width: 0;
+    transition: background-color 0.15s ease;
+  }
+
+  .sdh-reply-quote:hover {
+    background: rgba(0, 0, 0, 0.32);
+  }
+
+  [data-theme="light"] .msg-bubble-receiver .sdh-reply-quote {
+    background: rgba(15, 23, 42, 0.06);
+    border-left-color: #d97706;
+  }
+
+  [data-theme="light"] .msg-bubble-receiver .sdh-reply-quote:hover {
+    background: rgba(15, 23, 42, 0.1);
+  }
+
+  [data-theme="light"] .msg-bubble-sender .sdh-reply-quote {
+    background: rgba(255, 255, 255, 0.18);
+    border-left-color: #fff7ed;
+  }
+
+  [data-theme="light"] .msg-bubble-sender .sdh-reply-quote:hover {
+    background: rgba(255, 255, 255, 0.26);
+  }
+
+  .sdh-reply-quote-sender {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.25;
+    color: #fbbf24;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  [data-theme="light"] .msg-bubble-receiver .sdh-reply-quote-sender {
+    color: #c2410c;
+  }
+
+  [data-theme="light"] .msg-bubble-sender .sdh-reply-quote-sender {
+    color: #ffffff;
+  }
+
+  .sdh-reply-quote-text {
+    font-size: 11.5px;
+    line-height: 1.3;
+    opacity: 0.85;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sdh-forwarded-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-style: italic;
+    font-weight: 500;
+    opacity: 0.78;
+    margin-bottom: 4px;
+    letter-spacing: 0.01em;
+  }
+
+  .sdh-jump-highlight {
+    animation: sdhJumpPulse 1.6s ease;
+  }
+
+  @keyframes sdhJumpPulse {
+    0% { background: rgba(245, 158, 11, 0.28); }
+    100% { background: transparent; }
+  }
 </style>
 
 {{ users_json|json_script:"sdh-users-data" }}
@@ -1581,42 +1758,95 @@
     <!-- Chat header -->
     <header id="chatHeader" class="sdh-chat-header flex flex-col flex-shrink-0 z-[50] relative bg-divine-card">
 
-      <div class="flex items-center h-16 px-3 sm:px-5 w-full">
+      <div class="flex items-center h-16 px-3 sm:px-5 w-full gap-2">
 
-        <!-- Mobile sidebar toggle -->
-        <button onclick="SDH.Chat.openSidebar()"
-          class="sm:hidden mr-3 sdh-icon-btn p-2 rounded-xl transition-all relative z-50 cursor-pointer pointer-events-auto"
-          style="color:var(--c-muted)">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
-          </svg>
-        </button>
+        <!-- Normal Header Left -->
+        <div id="chatHeaderNormalLeft" class="flex items-center flex-1 min-w-0">
+          <!-- Mobile sidebar toggle -->
+          <button onclick="SDH.Chat.openSidebar()"
+            class="sm:hidden mr-3 sdh-icon-btn p-2 rounded-xl transition-all relative z-50 cursor-pointer pointer-events-auto"
+            style="color:var(--c-muted)">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
 
-        <!-- Contact info -->
-        <div
-          class="flex items-center gap-2.5 sm:gap-3.5 flex-1 min-w-0 cursor-pointer hover:opacity-85 transition-opacity duration-150"
-          onclick="SDH.Chat.showActiveUserProfile()" title="View profile details">
-          <!-- Chat header avatar -->
-          <div id="chatAvatar"
-            class="sdh-chat-avatar w-9 h-9 sm:w-10 sm:h-10 rounded-full
-                      flex items-center justify-center text-sm font-bold select-none flex-shrink-0 whitespace-nowrap overflow-hidden">
-            --
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2">
-              <p id="chatUsername" class="text-sm font-bold tracking-wide truncate" style="color:var(--c-text)">Select a
-                contact
-              </p>
-              <span id="chatHeaderPinBadge" class="sdh-pin-badge hidden flex-shrink-0" style="display: none !important;" title="Pinned chat">
-                <svg class="w-3 h-3" viewBox="0 0 16 16" fill="currentColor">
-                  <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.13 3.13a5.922 5.922 0 0 1 .16 1.013c.046.702-.032 1.487-.445 2.188a.5.5 0 0 1-.765.115l-3.29-3.29-3.793 3.793a.5.5 0 0 1-.707-.707l3.793-3.793-3.29-3.29a.5.5 0 0 1 .115-.765c.701-.413 1.486-.491 2.188-.445.334.022.68.08 1.013.16l3.13-3.13a4.015 4.015 0 0 1-.04-.46c0-.43.109-1.023.589-1.503a.5.5 0 0 1 .353-.146z"/>
-                </svg>
-              </span>
+          <!-- Contact info -->
+          <div
+            class="flex items-center gap-2.5 sm:gap-3.5 flex-1 min-w-0 cursor-pointer hover:opacity-85 transition-opacity duration-150"
+            onclick="SDH.Chat.showActiveUserProfile()" title="View profile details">
+            <!-- Chat header avatar -->
+            <div id="chatAvatar"
+              class="sdh-chat-avatar w-9 h-9 sm:w-10 sm:h-10 rounded-full
+                        flex items-center justify-center text-sm font-bold select-none flex-shrink-0 whitespace-nowrap overflow-hidden">
+              --
             </div>
-            <p id="chatTypingStatus" class="text-xs mt-0.5 truncate" style="color:var(--c-muted)">
-              Choose someone to start messaging
-            </p>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <p id="chatUsername" class="text-sm font-bold tracking-wide truncate" style="color:var(--c-text)">Select a
+                  contact
+                </p>
+                <span id="chatHeaderPinBadge" class="sdh-pin-badge hidden flex-shrink-0" style="display: none !important;" title="Pinned chat">
+                  <svg class="w-3 h-3" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.13 3.13a5.922 5.922 0 0 1 .16 1.013c.046.702-.032 1.487-.445 2.188a.5.5 0 0 1-.765.115l-3.29-3.29-3.793 3.793a.5.5 0 0 1-.707-.707l3.793-3.793-3.29-3.29a.5.5 0 0 1 .115-.765c.701-.413 1.486-.491 2.188-.445.334.022.68.08 1.013.16l3.13-3.13a4.015 4.015 0 0 1-.04-.46c0-.43.109-1.023.589-1.503a.5.5 0 0 1 .353-.146z"/>
+                  </svg>
+                </span>
+              </div>
+              <p id="chatTypingStatus" class="text-xs mt-0.5 truncate" style="color:var(--c-muted)">
+                Choose someone to start messaging
+              </p>
+            </div>
           </div>
+        </div>
+
+        <!-- Selection Mode Header Left (replaces contact info when messages are selected) -->
+        <div id="chatSelectionLeft" class="hidden flex items-center gap-2 sm:gap-3 flex-1 min-w-0 animate-fadeIn">
+          <button type="button" onclick="SDH.Chat.clearMessageSelection()" title="Exit selection" aria-label="Exit selection"
+            class="sdh-icon-btn p-2 rounded-xl transition-all hover:bg-white/10 active:scale-95 flex-shrink-0"
+            style="color:var(--c-text)">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="selectionCountNumber"
+              class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-2 rounded-full text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">
+              0
+            </span>
+            <span class="hidden sm:inline text-xs font-semibold tracking-wide" style="color:var(--c-text)">
+              selected
+            </span>
+          </div>
+        </div>
+
+        <!-- Selection Mode Action Buttons (replaces Voice Call, Video Call, 3-dot bar) -->
+        <div id="selectionActionBar" class="hidden flex items-center gap-1.5 sm:gap-2 flex-shrink-0 animate-fadeIn">
+          <!-- Direct Reply (single message selected) -->
+          <button id="selReplyBtn" type="button" onclick="SDH.Chat.replyToSelectedMessage()" title="Reply to message" aria-label="Reply to selected message"
+            class="sdh-liquid-btn btn-ancient !px-2.5 !py-2 sm:!px-3 flex items-center gap-1.5 transition-all hover:scale-105 active:scale-95">
+            <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+            </svg>
+            <span class="hidden md:inline text-xs font-semibold">Reply</span>
+          </button>
+
+          <!-- Forward Selected Messages -->
+          <button id="selForwardBtn" type="button" onclick="SDH.Chat.openForwardModal()" title="Forward messages" aria-label="Forward selected messages"
+            class="sdh-liquid-btn btn-secondary !px-2.5 !py-2 sm:!px-3 flex items-center gap-1.5 transition-all hover:scale-105 active:scale-95">
+            <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 10H11a8 8 0 00-8 8v2M21 10l-6 6m6-6l-6-6" />
+            </svg>
+            <span class="hidden md:inline text-xs font-semibold">Forward</span>
+          </button>
+
+          <!-- Delete Selected Messages -->
+          <button id="selDeleteBtn" type="button" onclick="SDH.Chat.openSelectionDeleteModal()" title="Delete messages" aria-label="Delete selected messages"
+            class="sdh-liquid-btn btn-danger !px-2.5 !py-2 sm:!px-3 flex items-center gap-1.5 transition-all hover:scale-105 active:scale-95">
+            <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+            </svg>
+            <span class="hidden md:inline text-xs font-semibold">Delete</span>
+          </button>
         </div>
 
         <!-- Action buttons (visible when chat open) -->
@@ -1966,6 +2196,30 @@
         <button type="button" onclick="SDH.Chat.cancelEditMessage()"
           class="p-1.5 hover:bg-white/10 rounded-lg text-divine-muted hover:text-white transition-colors flex-shrink-0"
           title="Cancel editing">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Reply Message Banner -->
+      <div id="replyMessageBanner"
+        class="hidden flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 border-l-4 border-l-amber-500 text-xs text-divine-text select-none animate-fadeIn">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-6 h-6 rounded-lg bg-amber-500/20 flex items-center justify-center flex-shrink-0 text-amber-400">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/>
+            </svg>
+          </div>
+          <div class="flex flex-col min-w-0">
+            <span id="replyBannerSender" class="font-bold text-[11px] text-amber-400 tracking-wide truncate">Replying</span>
+            <span id="replyBannerPreview" class="text-xs text-divine-muted/90 truncate"></span>
+          </div>
+        </div>
+        <button type="button" onclick="SDH.Chat.cancelReplyMessage()"
+          class="p-1.5 hover:bg-white/10 rounded-lg text-divine-muted hover:text-white transition-colors flex-shrink-0"
+          title="Cancel reply" aria-label="Cancel reply">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
           </svg>
@@ -2327,6 +2581,97 @@
       </button>
       <button id="clearChatConfirmBtn" onclick="SDH.Chat.executeClearChat()" class="sdh-liquid-btn btn-danger flex-1">
         <span>Clear All</span>
+      </button>
+    </div>
+  </div>
+
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════
+     FORWARD MESSAGES -- Recipient Picker Modal
+══════════════════════════════════════════════════════════════ -->
+<div id="forwardMessageModal" class="hidden fixed inset-0 z-[65] flex items-center justify-center px-4"
+  style="background:rgba(2,4,8,0.82);backdrop-filter:blur(8px);"
+  onclick="if(event.target===this)SDH.Chat.closeForwardModal()">
+
+  <div class="w-full max-w-md bg-divine-card border border-divine-border rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh] animate-msg-appear">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-divine-border/70">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 flex-shrink-0">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 10H11a8 8 0 00-8 8v2M21 10l-6 6m6-6l-6-6" />
+          </svg>
+        </div>
+        <h3 id="forwardModalTitle" class="text-sm font-bold text-divine-text truncate">Forward Messages</h3>
+      </div>
+      <button type="button" onclick="SDH.Chat.closeForwardModal()"
+        class="p-1.5 rounded-lg text-divine-muted hover:text-white hover:bg-white/10 transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="px-4 py-3 border-b border-divine-border/50">
+      <input id="forwardSearchInput" type="text" placeholder="Search contacts or groups..."
+        oninput="SDH.Chat.filterForwardTargets(this.value)"
+        class="sdh-input w-full text-xs !py-2 !px-3" />
+    </div>
+
+    <div id="forwardTargetList" class="flex-1 overflow-y-auto px-3 py-2 space-y-1 min-h-[200px] max-h-[48vh]"></div>
+
+    <div class="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-divine-border/70 bg-black/15">
+      <span id="forwardSelectedSummary" class="text-xs text-divine-muted truncate">Select 1 or more chats</span>
+      <div class="flex items-center gap-2 flex-shrink-0">
+        <button type="button" onclick="SDH.Chat.closeForwardModal()"
+          class="sdh-liquid-btn btn-secondary !px-3.5 !py-2 text-xs">
+          <span>Cancel</span>
+        </button>
+        <button id="forwardConfirmBtn" type="button" onclick="SDH.Chat.executeForwardMessages()" disabled
+          class="sdh-liquid-btn btn-ancient !px-4 !py-2 text-xs disabled:opacity-45 disabled:pointer-events-none">
+          <span>Send</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════
+     DELETE SELECTED MESSAGES -- Multi-Select Confirmation Modal
+══════════════════════════════════════════════════════════════ -->
+<div id="multiDeleteModal" class="hidden fixed inset-0 z-[65] flex items-center justify-center px-4"
+  style="background:rgba(2,4,8,0.82);backdrop-filter:blur(8px);"
+  onclick="if(event.target===this)this.classList.add('hidden')">
+
+  <div class="w-full max-w-sm bg-divine-card border border-divine-border rounded-2xl shadow-2xl p-6 animate-msg-appear">
+    <div class="flex items-center justify-center w-12 h-12 mx-auto mb-4 rounded-full"
+      style="background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);color:#f87171;">
+      <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+          d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+      </svg>
+    </div>
+
+    <h3 id="multiDeleteTitle" class="text-base font-semibold text-center text-divine-text mb-2">
+      Delete Selected Messages
+    </h3>
+    <p id="multiDeleteBody" class="text-xs text-center text-divine-muted leading-relaxed mb-5">
+      Choose how you want to delete the selected messages.
+    </p>
+
+    <div class="flex flex-col gap-2.5">
+      <button id="multiDeleteSelfBtn" type="button" onclick="SDH.Chat.executeSelectionDelete('self')"
+        class="sdh-liquid-btn btn-secondary w-full !py-2.5 text-xs">
+        <span>Remove from My View</span>
+      </button>
+      <button id="multiDeleteAllBtn" type="button" onclick="SDH.Chat.executeSelectionDelete('all')"
+        class="hidden sdh-liquid-btn btn-danger w-full !py-2.5 text-xs">
+        <span>Delete for Everyone</span>
+      </button>
+      <button type="button" onclick="document.getElementById('multiDeleteModal').classList.add('hidden')"
+        class="sdh-liquid-btn btn-secondary w-full !py-2.5 text-xs opacity-80">
+        <span>Cancel</span>
       </button>
     </div>
   </div>
@@ -3051,48 +3396,48 @@
 
     <!-- Top Bar / Executive Header -->
     <div
-      class="flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-white/[0.08] bg-black/20 dark:bg-black/40 flex-shrink-0 gap-2">
-      <div class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+      class="flex items-center justify-between px-3 sm:px-6 py-3 sm:py-3.5 border-b border-white/[0.08] bg-black/20 dark:bg-black/40 flex-shrink-0 gap-1.5 sm:gap-2 min-w-0">
+      <div class="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
         <!-- Back to Profile button -->
         <button type="button" onclick="SDH.Chat.backToProfileModal()"
-          class="px-2.5 py-1.5 rounded-xl text-divine-muted hover:text-divine-text hover:bg-white/[0.08] transition-all flex items-center gap-1.5 text-xs font-semibold select-none shrink-0"
+          class="px-2 sm:px-2.5 py-1.5 rounded-xl text-divine-muted hover:text-divine-text hover:bg-white/[0.08] transition-all flex items-center gap-1 text-xs font-semibold select-none shrink-0"
           title="Back to profile">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M15 19l-7-7 7-7" />
           </svg>
-          <span>Profile</span>
+          <span class="hidden sm:inline">Profile</span>
         </button>
 
         <div class="h-4 w-px bg-white/10 hidden sm:block shrink-0"></div>
 
         <div class="min-w-0 flex-1">
-          <h3 id="dwsHeaderTitle" class="text-sm sm:text-base font-bold text-divine-text tracking-wide truncate">All
+          <h3 id="dwsHeaderTitle" class="text-xs sm:text-base font-bold text-divine-text tracking-wide truncate">All
             Files & Media</h3>
-          <p id="dwsHeaderSubtitle" class="text-[11px] text-divine-muted truncate">@tester</p>
+          <p id="dwsHeaderSubtitle" class="text-[10px] sm:text-[11px] text-divine-muted truncate">@tester</p>
         </div>
       </div>
 
-      <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+      <div class="flex items-center gap-1 sm:gap-2 flex-shrink-0">
         <!-- Workspace View Switcher Tabs -->
         <div
-          class="flex items-center gap-1 bg-black/30 p-1 rounded-xl border border-white/[0.06] overflow-x-auto no-scrollbar">
+          class="flex items-center gap-0.5 sm:gap-1 bg-black/30 p-0.5 sm:p-1 rounded-xl border border-white/[0.06] overflow-x-auto no-scrollbar">
           <button type="button" onclick="SDH.Chat.switchWorkspaceView('media')" id="dwsQuickTabMedia"
-            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all text-divine-muted hover:text-divine-text whitespace-nowrap">
+            class="px-2 sm:px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold transition-all text-divine-muted hover:text-divine-text whitespace-nowrap">
             Media
           </button>
           <button type="button" onclick="SDH.Chat.switchWorkspaceView('storage')" id="dwsQuickTabStorage"
-            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all text-divine-muted hover:text-divine-text whitespace-nowrap">
+            class="px-2 sm:px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold transition-all text-divine-muted hover:text-divine-text whitespace-nowrap">
             Storage
           </button>
           <button type="button" onclick="SDH.Chat.switchWorkspaceView('starred')" id="dwsQuickTabStarred"
-            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all text-divine-muted hover:text-divine-text whitespace-nowrap">
+            class="px-2 sm:px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold transition-all text-divine-muted hover:text-divine-text whitespace-nowrap">
             Starred
           </button>
         </div>
 
         <!-- Close Button -->
         <button type="button" onclick="SDH.Chat.closeDedicatedWorkspace()"
-          class="p-2 rounded-full text-divine-muted hover:text-divine-text hover:bg-white/[0.08] transition-all"
+          class="p-1.5 sm:p-2 rounded-full text-divine-muted hover:text-divine-text hover:bg-white/[0.08] transition-all flex-shrink-0"
           title="Close">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" />
@@ -4653,10 +4998,10 @@
   }
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="{% static 'js/locationShare.js' %}?v=2.6"></script>
-<script src="{% static 'js/chat.js' %}?v=9.4"></script>
+<script src="{% static 'js/locationShare.js' %}?v=2.7"></script>
+<script src="{% static 'js/chat.js' %}?v=9.5"></script>
 <script src="{% static 'js/moments.js' %}?v=3.3"></script>
-<script src="{% static 'js/fileUpload.js' %}?v=2.3"></script>
+<script src="{% static 'js/fileUpload.js' %}?v=2.4"></script>
 <script src="{% static 'js/mediaViewer.js' %}?v=1.7"></script>
 <script src="{% static 'js/websocket.js' %}?v=2.0"></script>
 <script src="{% static 'js/e2eCrypto.js' %}?v=1.1"></script>

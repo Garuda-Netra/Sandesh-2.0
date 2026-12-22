@@ -401,6 +401,15 @@ SDH.Chat = (() => {
   const toastQueue = [];
   let isShowingToast = false;
   let editingMessageId = null;
+  const selectedMessages = new Map();
+  const selectedForwardTargets = new Map();
+  let _replyTarget = null;
+  let _longPressTimer = null;
+  let _longPressRow = null;
+  let _longPressStartX = 0;
+  let _longPressStartY = 0;
+  let _lastPointerType = '';
+  let _suppressClickUntil = 0;
   let _isClearingChat = false;
   let _clearChatAnimTimer = null;
   let _chatRenderEpoch = 0;
@@ -1335,17 +1344,26 @@ SDH.Chat = (() => {
   // ═════════════════════════════════════════════════════════════════════
   async function handleIncomingMessage(data) {
     const isFromMe = data.sender === window.SDH_DATA.currentUser;
+    const isIncomingGroup = (data.type === 'group_message' || !!data.group_id);
     const rawCipherText = (data.is_encrypted && data.encryption_iv && data.message) ? data.message : null;
     const rawEncIv = (data.is_encrypted && data.encryption_iv) ? data.encryption_iv : null;
 
     // Decrypt incoming message content if E2E encrypted
     if (data.is_encrypted && data.encryption_iv && data.message && window.SDH?.E2E) {
-      if (data.type === 'group_message' || !!data.group_id) {
+      if (isIncomingGroup) {
         data.message = await window.SDH.E2E.decryptGroupMessage(data.message, data.encryption_iv, data.group_id);
       } else {
         const peerName = isFromMe ? data.receiver : data.sender;
         data.message = await window.SDH.E2E.decrypt(data.message, data.encryption_iv, peerName);
       }
+    }
+
+    if (data.reply_to) {
+      data.reply_to = await _decryptReplyTo(data.reply_to, {
+        isGroup: isIncomingGroup,
+        groupId: data.group_id,
+        dmPeer: isFromMe ? data.receiver : data.sender
+      });
     }
 
     if (isFromMe && data.message_id) {
@@ -1497,6 +1515,8 @@ SDH.Chat = (() => {
       hasServerFile: hasFile,
       fileId: hasFile ? (data.file_id || data.message_id) : null,
       repliedMoment: data.replied_moment,
+      replyTo: data.reply_to || null,
+      isForwarded: Boolean(data.is_forwarded),
       isViewOnce: isViewOnce,
       viewOnceOpened: viewOnceOpened,
       storageDeleted: isStorageDeleted,
@@ -1656,6 +1676,8 @@ SDH.Chat = (() => {
       originalFilename: data.original_filename, mimeType: data.mime_type,
       timestamp: data.timestamp, messageId: data.message_id,
       hasServerFile: !(isViewOnce && viewOnceOpened), fileId: data.file_id,
+      replyTo: data.reply_to || null,
+      isForwarded: Boolean(data.is_forwarded),
       isViewOnce: isViewOnce,
       viewOnceOpened: viewOnceOpened,
     });
@@ -1739,6 +1761,12 @@ SDH.Chat = (() => {
       || document.querySelector(`[data-message-id="${mid}"]`)
       || document.querySelector(`[data-file-id="${mid}"]`)?.closest('[data-message-id]');
     if (bubbleRow) {
+      bubbleRow.dataset.storageDeleted = '1';
+      if (selectedMessages.has(String(mid))) {
+        const meta = selectedMessages.get(String(mid));
+        if (meta) meta.storageDeleted = true;
+        _updateSelectionHeader();
+      }
       const msgBubble = bubbleRow.querySelector('.msg-bubble');
       const mediaEl = bubbleRow.querySelector('[data-file-id]') || bubbleRow.querySelector('.media-msg, .file-msg');
       const existingFilename = mediaEl?.querySelector('p[title]')?.getAttribute('title') || data.original_filename || '';
@@ -1768,6 +1796,9 @@ SDH.Chat = (() => {
 
   function handleMessageRemoved(data) {
     const { message_id, removal_scope, removed_by } = data;
+    if (selectedMessages.delete(String(message_id))) {
+      _updateSelectionHeader();
+    }
     if (window.SDH?.MediaViewer?.evictBlob) {
       window.SDH.MediaViewer.evictBlob(message_id);
     }
@@ -2296,6 +2327,8 @@ SDH.Chat = (() => {
     stopTyping();
     _hideTypingBubble();
     cancelEditMessage();
+    clearMessageSelection();
+    cancelReplyMessage();
     activeUser = null;
     activeUserId = null;
     SDH.WS?.connectWebSocket?.('global');
@@ -2833,6 +2866,8 @@ SDH.Chat = (() => {
     dateSeparators.clear();
     pendingAckMap.clear();
     cancelEditMessage();
+    clearMessageSelection();
+    cancelReplyMessage();
     _hideTypingBubble();
     if (window.SDH?.MediaViewer?.close) {
       try { window.SDH.MediaViewer.close(); } catch (_) {}
@@ -3027,6 +3062,7 @@ SDH.Chat = (() => {
       originalFilename, mimeType, timestamp, messageId,
       hasServerFile = false, fileId = null, fileData = null,
       isDelivered = false, isRead = false, repliedMoment = null,
+      replyTo = null, isForwarded = false,
       isViewOnce = false, viewOnceOpened = false, isStarred = false,
       storageDeleted = false, storageDeletedMessage = '', mediaKind = '',
       location = null, isEdited = false, editedAt = null,
@@ -3205,10 +3241,45 @@ SDH.Chat = (() => {
         `;
     }
 
+    const forwardedTagHtml = isForwarded
+      ? `<div class="sdh-forwarded-tag">
+           <svg class="w-3 h-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 10H11a8 8 0 00-8 8v2M21 10l-6 6m6-6l-6-6"/>
+           </svg>
+           <span>Forwarded</span>
+         </div>`
+      : '';
+
+    let replyQuoteHtml = '';
+    if (replyTo && replyTo.id) {
+      const replySenderLabel = (replyTo.sender === window.SDH_DATA?.currentUser) ? 'You' : (replyTo.sender || 'Message');
+      const replySnippet = _formatReplyPreviewText(replyTo);
+      replyQuoteHtml = `
+        <div class="sdh-reply-quote" onclick="event.stopPropagation(); SDH.Chat.jumpToMessage(${Number(replyTo.id)})" title="Jump to replied message">
+          <span class="sdh-reply-quote-sender">${escapeHtml(replySenderLabel)}</span>
+          <span class="sdh-reply-quote-text">${escapeHtml(replySnippet)}</span>
+        </div>`;
+    }
+
+    const selectIndicatorHtml = isTemp ? '' : `
+        <span class="sdh-msg-select-indicator ${isFromMe ? 'mr-auto' : ''}" aria-hidden="true">
+          <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/>
+          </svg>
+        </span>`;
+
     const bubble = document.createElement('div');
     bubble.id = `msg-${messageId}`;
     bubble.dataset.messageId = String(messageId);
     bubble.dataset.isStarred = isStarred ? '1' : '0';
+    bubble.dataset.sender = String(sender || '');
+    bubble.dataset.isFromMe = isFromMe ? '1' : '0';
+    bubble.dataset.msgType = String(messageType || 'text');
+    if (originalFilename) bubble.dataset.originalFilename = String(originalFilename);
+    if (mimeType) bubble.dataset.mimeType = String(mimeType);
+    bubble.dataset.isViewOnce = isViewOnce ? '1' : '0';
+    bubble.dataset.storageDeleted = storageDeleted ? '1' : '0';
+    if (location && location.location_name) bubble.dataset.locationName = String(location.location_name);
     if (timestamp) bubble.dataset.timestamp = String(timestamp);
     if (content) bubble.dataset.rawText = String(content);
     if (encryptedCiphertext && encryptedIv && encryptedGroupId) {
@@ -3216,8 +3287,9 @@ SDH.Chat = (() => {
       bubble.dataset.encIv = String(encryptedIv);
       bubble.dataset.encGroupId = String(encryptedGroupId);
     }
-    bubble.className = `flex ${isFromMe ? 'justify-end' : 'justify-start'} items-center gap-1.5 px-1 mb-1.5 animate-msg-appear group/msg min-w-0 max-w-full`;
+    bubble.className = `sdh-msg-row flex ${isFromMe ? 'justify-end' : 'justify-start'} items-center gap-1.5 px-1 mb-1.5 animate-msg-appear group/msg min-w-0 max-w-full`;
     bubble.innerHTML = `
+        ${selectIndicatorHtml}
         ${isFromMe ? menuHtml : ''}
         <div class="max-w-[85%] sm:max-w-[72%] min-w-0 space-y-0.5 ${isFromMe ? 'flex flex-col items-end' : 'flex flex-col items-start'}">
           ${!isFromMe
@@ -3225,6 +3297,8 @@ SDH.Chat = (() => {
         : ''}
           <div class="msg-bubble ${bubblePadding} ${mediaBubbleClass} rounded-2xl transition-shadow duration-300
             ${bubbleStyle}">
+            ${forwardedTagHtml}
+            ${replyQuoteHtml}
             ${repliedMomentHtml}
             ${innerHtml}
           </div>
@@ -3599,7 +3673,7 @@ SDH.Chat = (() => {
     }
     try {
       if (targetUser && targetUser.startsWith('group_')) {
-        const gid = activeUserId || parseInt(targetUser.replace('group_', ''), 10);
+        const gid = parseInt(targetUser.replace('group_', ''), 10) || activeUserId;
         const enc = await window.SDH.E2E.encryptGroupMessage(text, gid);
         if (enc && enc.is_encrypted) {
           return { message: enc.ciphertext, encryption_iv: enc.iv, is_encrypted: true };
@@ -3639,6 +3713,9 @@ SDH.Chat = (() => {
 
     if (!rawText && !pendingFiles.length) return;
 
+    const activeReply = _replyTarget ? { ..._replyTarget } : null;
+    const activeReplyId = activeReply?.id ? Number(activeReply.id) : null;
+
     try {
       if (pendingFiles.length > 0) {
         const filesToSend = [...pendingFiles];
@@ -3657,10 +3734,11 @@ SDH.Chat = (() => {
         for (let i = 0; i < totalFiles; i++) {
           const item = filesToSend[i];
           const file = item.file;
+          const fileReplyId = (i === 0 && !rawText && activeReplyId) ? activeReplyId : null;
           try {
             const msgData = await SDH.FileUpload.handleFileUpload(
               file, activeUser, stage => console.debug('[Chat] File upload:', file.name, stage),
-              viewOnceForBatch,
+              viewOnceForBatch, fileReplyId
             );
 
             const realMsgId = msgData.message_id || msgData.file_id;
@@ -3674,6 +3752,7 @@ SDH.Chat = (() => {
               timestamp: msgData.timestamp, messageId: realMsgId,
               hasServerFile: !msgData.file_data, fileId: msgData.file_id || realMsgId,
               fileData: msgData.file_data || null,
+              replyTo: fileReplyId ? activeReply : null,
               isViewOnce: Boolean(msgData.is_view_once),
               viewOnceOpened: Boolean(msgData.view_once_opened),
             });
@@ -3689,6 +3768,9 @@ SDH.Chat = (() => {
         if (successCount > 0) {
           playSentSound();
           showToast(successCount === 1 ? 'File sent ✓' : `${successCount} files sent ✓`, 'success');
+          if (!rawText && activeReplyId) {
+            cancelReplyMessage();
+          }
         }
 
         if (rawText) {
@@ -3701,6 +3783,7 @@ SDH.Chat = (() => {
             encryption_iv: encResult.encryption_iv,
             is_encrypted: encResult.is_encrypted,
           };
+          if (activeReplyId) payload.reply_to_id = activeReplyId;
           if (activeUser.startsWith('group_')) {
             payload.type = 'group_message';
           }
@@ -3711,12 +3794,14 @@ SDH.Chat = (() => {
             content: rawText, messageType: 'text',
             originalFilename: '', mimeType: '',
             timestamp: new Date().toISOString(), messageId: tempId,
+            replyTo: activeReply,
           });
           pendingAckMap.set(tempId, null);
           scrollToBottom();
           stopTyping();
           input.value = '';
           input.style.height = 'auto';
+          if (activeReplyId) cancelReplyMessage();
 
           SDH.WS.sendMessage(payload);
           playSentSound();
@@ -3741,6 +3826,7 @@ SDH.Chat = (() => {
         encryption_iv: encResult.encryption_iv,
         is_encrypted: encResult.is_encrypted,
       };
+      if (activeReplyId) payload.reply_to_id = activeReplyId;
       if (activeUser.startsWith('group_')) {
         payload.type = 'group_message';
       }
@@ -3751,12 +3837,14 @@ SDH.Chat = (() => {
         content: rawText, messageType: 'text',
         originalFilename: '', mimeType: '',
         timestamp: new Date().toISOString(), messageId: tempId,
+        replyTo: activeReply,
       });
       pendingAckMap.set(tempId, null);
       scrollToBottom();
       stopTyping();
       input.value = '';
       input.style.height = 'auto';
+      if (activeReplyId) cancelReplyMessage();
 
       SDH.WS.sendMessage(payload);
       playSentSound();
@@ -4200,6 +4288,8 @@ SDH.Chat = (() => {
     }
     clearFiles();
     cancelEditMessage();
+    clearMessageSelection();
+    cancelReplyMessage();
     activeUser = username; activeUserId = userId;
     currentGroupMembers = [];
     sessionStorage.setItem('ndm_last_chat', username);
@@ -4377,6 +4467,10 @@ SDH.Chat = (() => {
         if (effectiveType === 'text' && !msg.storage_deleted && msg.is_encrypted && msg.encryption_iv && window.SDH?.E2E) {
           content = await window.SDH.E2E.decrypt(msg.message, msg.encryption_iv, username);
         }
+        let replyTo = msg.reply_to || null;
+        if (replyTo) {
+          replyTo = await _decryptReplyTo(replyTo, { isGroup: false, dmPeer: username });
+        }
         const realMsgId = msg.id || msg.message_id;
         renderedIds.add(String(realMsgId));
         appendMessage({
@@ -4391,6 +4485,8 @@ SDH.Chat = (() => {
           isDelivered: msg.is_delivered || false,
           isRead: msg.is_read || false,
           repliedMoment: msg.replied_moment,
+          replyTo: replyTo,
+          isForwarded: Boolean(msg.is_forwarded),
           isViewOnce: Boolean(msg.is_view_once),
           viewOnceOpened: Boolean(msg.view_once_opened),
           storageDeleted: Boolean(msg.storage_deleted),
@@ -4446,10 +4542,22 @@ SDH.Chat = (() => {
   }
 
   function onKeyDown(e) {
-    if (e.key === 'Escape' && editingMessageId) {
-      e.preventDefault();
-      cancelEditMessage();
-      return;
+    if (e.key === 'Escape') {
+      if (selectedMessages.size > 0) {
+        e.preventDefault();
+        clearMessageSelection();
+        return;
+      }
+      if (editingMessageId) {
+        e.preventDefault();
+        cancelEditMessage();
+        return;
+      }
+      if (_replyTarget) {
+        e.preventDefault();
+        cancelReplyMessage();
+        return;
+      }
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       if (window.SDH_SETTINGS && window.SDH_SETTINGS.enter_is_send === false) {
@@ -4825,6 +4933,609 @@ SDH.Chat = (() => {
     }
   });
 
+  // ── Hold-to-Select, Contextual Header Bar, Reply, Forward & Multi-Delete ──
+
+  async function _decryptReplyTo(replyTo, { isGroup = false, groupId = null, dmPeer = null } = {}) {
+    if (!replyTo || !replyTo.is_encrypted || !replyTo.encryption_iv || !replyTo.message || !window.SDH?.E2E) {
+      return replyTo;
+    }
+    try {
+      const copy = { ...replyTo };
+      if (isGroup && groupId) {
+        copy.message = await window.SDH.E2E.decryptGroupMessage(copy.message, copy.encryption_iv, groupId);
+      } else if (dmPeer) {
+        copy.message = await window.SDH.E2E.decrypt(copy.message, copy.encryption_iv, dmPeer);
+      }
+      return copy;
+    } catch (_) {
+      return replyTo;
+    }
+  }
+
+  function _formatReplyPreviewText(r) {
+    if (!r) return '';
+    if (r.is_deleted_for_all) return 'This message was deleted';
+    if (r.storage_deleted) return 'Media unavailable';
+    if (r.is_view_once) return r.message_type === 'video' ? '① View-once video' : '① View-once photo';
+    if (r.message_type === 'image') return r.original_filename ? `📷 ${_shortenFilename(r.original_filename, 24)}` : '📷 Photo';
+    if (r.message_type === 'video') return r.original_filename ? `🎥 ${_shortenFilename(r.original_filename, 24)}` : '🎥 Video';
+    if (r.message_type === 'file' || r.message_type === 'pdf') return `📄 ${_shortenFilename(r.original_filename || 'File', 24)}`;
+    if (r.message_type === 'location') return `📍 ${r.location_name || 'Location'}`;
+    return r.message || 'Message';
+  }
+
+  function _extractRowMetadata(row) {
+    if (!row) return null;
+    const msgId = row.dataset?.messageId;
+    if (!msgId || String(msgId).startsWith('temp_')) return null;
+    const msgType = row.dataset.msgType || 'text';
+    const rawText = row.dataset.rawText !== undefined
+      ? row.dataset.rawText
+      : (row.querySelector('.msg-text')?.innerText || '').trim();
+    return {
+      id: String(msgId),
+      sender: row.dataset.sender || '',
+      isFromMe: row.dataset.isFromMe === '1',
+      messageType: msgType,
+      rawText: rawText || '',
+      originalFilename: row.dataset.originalFilename || '',
+      mimeType: row.dataset.mimeType || '',
+      locationName: row.dataset.locationName || '',
+      isViewOnce: row.dataset.isViewOnce === '1',
+      storageDeleted: row.dataset.storageDeleted === '1',
+    };
+  }
+
+  function _updateSelectionHeader() {
+    const count = selectedMessages.size;
+    const container = document.getElementById('messagesContainer');
+    const normalLeft = document.getElementById('chatHeaderNormalLeft');
+    const selectionLeft = document.getElementById('chatSelectionLeft');
+    const callButtons = document.getElementById('callButtons');
+    const selectionBar = document.getElementById('selectionActionBar');
+    const countEl = document.getElementById('selectionCountNumber');
+    const replyBtn = document.getElementById('selReplyBtn');
+    const forwardBtn = document.getElementById('selForwardBtn');
+
+    if (count > 0) {
+      container?.classList.add('sdh-selection-active');
+      normalLeft?.classList.add('hidden');
+      callButtons?.classList.add('hidden');
+      selectionLeft?.classList.remove('hidden');
+      selectionBar?.classList.remove('hidden');
+      if (countEl) countEl.textContent = String(count);
+
+      if (replyBtn) {
+        if (count === 1) {
+          replyBtn.classList.remove('hidden');
+        } else {
+          replyBtn.classList.add('hidden');
+        }
+      }
+
+      if (forwardBtn) {
+        const items = [...selectedMessages.values()];
+        const hasForwardable = items.some(m => !m.storageDeleted && !m.isViewOnce);
+        forwardBtn.disabled = !hasForwardable;
+        forwardBtn.classList.toggle('opacity-40', !hasForwardable);
+        forwardBtn.classList.toggle('pointer-events-none', !hasForwardable);
+      }
+    } else {
+      container?.classList.remove('sdh-selection-active');
+      selectionLeft?.classList.add('hidden');
+      selectionBar?.classList.add('hidden');
+      normalLeft?.classList.remove('hidden');
+      if (activeUser) {
+        callButtons?.classList.remove('hidden');
+      } else {
+        callButtons?.classList.add('hidden');
+      }
+    }
+  }
+
+  function toggleMessageSelection(rowOrId) {
+    const row = typeof rowOrId === 'string' || typeof rowOrId === 'number'
+      ? (document.getElementById(`msg-${rowOrId}`) || document.querySelector(`.sdh-msg-row[data-message-id="${rowOrId}"]`))
+      : rowOrId;
+    const meta = _extractRowMetadata(row);
+    if (!meta) return;
+
+    _closeAllMsgMenus();
+    if (selectedMessages.has(meta.id)) {
+      selectedMessages.delete(meta.id);
+      row.classList.remove('sdh-msg-selected');
+    } else {
+      selectedMessages.set(meta.id, meta);
+      row.classList.add('sdh-msg-selected');
+    }
+    _updateSelectionHeader();
+  }
+
+  function clearMessageSelection() {
+    selectedMessages.clear();
+    document.querySelectorAll('.sdh-msg-row.sdh-msg-selected').forEach(el => {
+      el.classList.remove('sdh-msg-selected');
+    });
+    _cancelLongPressState();
+    _updateSelectionHeader();
+  }
+
+  function replyToSelectedMessage() {
+    if (selectedMessages.size !== 1) return;
+    const [firstMeta] = selectedMessages.values();
+    if (!firstMeta) return;
+    const liveRow = document.getElementById(`msg-${firstMeta.id}`);
+    const freshMeta = _extractRowMetadata(liveRow) || firstMeta;
+    setReplyTarget({
+      id: Number(freshMeta.id),
+      sender: freshMeta.sender,
+      message_type: freshMeta.messageType,
+      message: freshMeta.rawText || '',
+      original_filename: freshMeta.originalFilename || '',
+      location_name: freshMeta.locationName || '',
+      is_view_once: freshMeta.isViewOnce,
+      storage_deleted: freshMeta.storageDeleted,
+    });
+    clearMessageSelection();
+  }
+
+  function setReplyTarget(replyObj) {
+    if (!replyObj || !replyObj.id) return;
+    if (editingMessageId) {
+      cancelEditMessage();
+    }
+    _replyTarget = replyObj;
+    const banner = document.getElementById('replyMessageBanner');
+    const senderEl = document.getElementById('replyBannerSender');
+    const previewEl = document.getElementById('replyBannerPreview');
+    const me = window.SDH_DATA?.currentUser || '';
+    const senderText = replyObj.sender === me ? 'Replying to yourself' : `Replying to ${replyObj.sender || 'message'}`;
+    if (senderEl) senderEl.textContent = senderText;
+    if (previewEl) previewEl.textContent = _formatReplyPreviewText(replyObj);
+    if (banner) banner.classList.remove('hidden');
+    document.getElementById('messageInput')?.focus();
+  }
+
+  function cancelReplyMessage() {
+    _replyTarget = null;
+    const banner = document.getElementById('replyMessageBanner');
+    const previewEl = document.getElementById('replyBannerPreview');
+    if (banner) banner.classList.add('hidden');
+    if (previewEl) previewEl.textContent = '';
+  }
+
+  function _getForwardTargets() {
+    const me = window.SDH_DATA?.currentUser || '';
+    const list = [];
+    const seen = new Set();
+
+    if (me) {
+      const selfKey = `user:${me}`;
+      seen.add(selfKey);
+      list.push({
+        key: selfKey,
+        type: 'user',
+        username: me,
+        label: 'Saved Messages',
+        sub: 'Personal notes',
+        initial: '★',
+        isGroup: false,
+      });
+    }
+
+    const groups = Array.isArray(window.SDH_DATA?.groups) ? window.SDH_DATA.groups : [];
+    for (const g of groups) {
+      const gid = g.id;
+      if (!gid) continue;
+      const key = `group:${gid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        key,
+        type: 'group',
+        id: Number(gid),
+        label: g.name || `Group ${gid}`,
+        sub: 'Group chat',
+        initial: ((g.name || 'G')[0] || 'G').toUpperCase(),
+        isGroup: true,
+      });
+    }
+
+    document.querySelectorAll('#groupsContainer [data-group="1"]').forEach(el => {
+      const gid = el.dataset.groupid;
+      if (!gid) return;
+      const key = `group:${gid}`;
+      if (seen.has(key)) return;
+      const nameEl = el.querySelector('p, .font-semibold');
+      const name = (nameEl?.textContent || '').trim() || `Group ${gid}`;
+      seen.add(key);
+      list.push({
+        key,
+        type: 'group',
+        id: Number(gid),
+        label: name,
+        sub: 'Group chat',
+        initial: (name[0] || 'G').toUpperCase(),
+        isGroup: true,
+      });
+    });
+
+    const users = Array.isArray(window.SDH_DATA?.users) ? window.SDH_DATA.users : [];
+    for (const u of users) {
+      const uname = u.username;
+      if (!uname || uname === me || u.is_blocked) continue;
+      const key = `user:${uname}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        key,
+        type: 'user',
+        username: uname,
+        label: uname,
+        sub: 'Direct message',
+        initial: (uname[0] || 'U').toUpperCase(),
+        isGroup: false,
+      });
+    }
+
+    document.querySelectorAll('#userList [data-username]').forEach(el => {
+      const uname = el.dataset.username;
+      if (!uname || uname === me || el.dataset.blocked === '1') return;
+      const key = `user:${uname}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({
+        key,
+        type: 'user',
+        username: uname,
+        label: uname,
+        sub: 'Direct message',
+        initial: (uname[0] || 'U').toUpperCase(),
+        isGroup: false,
+      });
+    });
+
+    return list;
+  }
+
+  function _renderForwardTargetList(filterText = '') {
+    const listEl = document.getElementById('forwardTargetList');
+    const summaryEl = document.getElementById('forwardSelectedSummary');
+    const confirmBtn = document.getElementById('forwardConfirmBtn');
+    if (!listEl) return;
+
+    const query = (filterText || '').trim().toLowerCase();
+    const targets = _getForwardTargets().filter(t =>
+      !query || t.label.toLowerCase().includes(query) || t.sub.toLowerCase().includes(query)
+    );
+
+    if (!targets.length) {
+      listEl.innerHTML = `<p class="text-center text-xs text-divine-muted py-8">No matching contacts or groups found.</p>`;
+    } else {
+      listEl.innerHTML = targets.map(t => {
+        const checked = selectedForwardTargets.has(t.key);
+        return `
+          <button type="button" onclick="SDH.Chat.toggleForwardTarget('${_esc(t.key)}')"
+            class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${checked ? 'bg-amber-500/15 border border-amber-500/35' : 'hover:bg-white/5 border border-transparent'}">
+            <div class="w-9 h-9 rounded-full ${t.isGroup ? 'bg-indigo-500/20 text-indigo-300 border-indigo-400/30' : 'bg-amber-500/15 text-amber-400 border-amber-400/30'} border flex items-center justify-center text-xs font-bold flex-shrink-0">
+              ${escapeHtml(t.initial)}
+            </div>
+            <div class="flex-1 min-w-0">
+              <p class="text-xs font-semibold text-divine-text truncate">${escapeHtml(t.label)}</p>
+              <p class="text-[11px] text-divine-muted/75 truncate">${escapeHtml(t.sub)}</p>
+            </div>
+            <span class="w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${checked ? 'bg-amber-500 border-amber-500 text-white' : 'border-divine-muted/50'}">
+              ${checked ? '<svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>' : ''}
+            </span>
+          </button>`;
+      }).join('');
+    }
+
+    const selCount = selectedForwardTargets.size;
+    if (summaryEl) {
+      summaryEl.textContent = selCount > 0
+        ? `${selCount} chat${selCount > 1 ? 's' : ''} selected`
+        : 'Select 1 or more chats';
+    }
+    if (confirmBtn) {
+      confirmBtn.disabled = selCount === 0;
+    }
+  }
+
+  function openForwardModal() {
+    const items = [...selectedMessages.values()].filter(m => !m.storageDeleted && !m.isViewOnce);
+    if (!items.length) {
+      showToast('Select at least one forwardable message.', 'warning');
+      return;
+    }
+    selectedForwardTargets.clear();
+    const modal = document.getElementById('forwardMessageModal');
+    const titleEl = document.getElementById('forwardModalTitle');
+    const searchEl = document.getElementById('forwardSearchInput');
+    if (titleEl) {
+      titleEl.textContent = items.length === 1 ? 'Forward 1 Message' : `Forward ${items.length} Messages`;
+    }
+    if (searchEl) searchEl.value = '';
+    _renderForwardTargetList('');
+    modal?.classList.remove('hidden');
+  }
+
+  function closeForwardModal() {
+    document.getElementById('forwardMessageModal')?.classList.add('hidden');
+    selectedForwardTargets.clear();
+  }
+
+  function filterForwardTargets(query) {
+    _renderForwardTargetList(query);
+  }
+
+  function toggleForwardTarget(key) {
+    const allTargets = _getForwardTargets();
+    const target = allTargets.find(t => t.key === key);
+    if (!target) return;
+    if (selectedForwardTargets.has(key)) {
+      selectedForwardTargets.delete(key);
+    } else {
+      selectedForwardTargets.set(key, target);
+    }
+    const query = document.getElementById('forwardSearchInput')?.value || '';
+    _renderForwardTargetList(query);
+  }
+
+  async function executeForwardMessages() {
+    if (!activeUser) return;
+    const forwardable = [...selectedMessages.values()].filter(m => !m.storageDeleted && !m.isViewOnce);
+    const targets = [...selectedForwardTargets.values()];
+    if (!forwardable.length || !targets.length) return;
+
+    const confirmBtn = document.getElementById('forwardConfirmBtn');
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.querySelector('span').textContent = 'Sending...';
+    }
+
+    try {
+      const sourceType = activeUser.startsWith('group_') ? 'group' : 'direct';
+      const payloadItems = [];
+
+      for (const m of forwardable) {
+        const liveRow = document.getElementById(`msg-${m.id}`);
+        const fresh = _extractRowMetadata(liveRow) || m;
+        const perTarget = {};
+        if (fresh.messageType === 'text' && fresh.rawText) {
+          for (const t of targets) {
+            const targetKeyStr = t.type === 'group' ? `group_${t.id}` : t.username;
+            perTarget[t.key] = await _encryptOutgoingText(fresh.rawText, targetKeyStr);
+          }
+        }
+        payloadItems.push({
+          message_id: Number(fresh.id),
+          per_target: perTarget,
+        });
+      }
+
+      const res = await fetch('/messaging/api/messages/forward/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': _getCsrfToken(),
+        },
+        body: JSON.stringify({
+          source_type: sourceType,
+          targets: targets.map(t => (
+            t.type === 'group'
+              ? { type: 'group', id: Number(t.id) }
+              : { type: 'user', username: t.username }
+          )),
+          items: payloadItems,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || res.statusText || 'Forward failed');
+      }
+
+      closeForwardModal();
+      clearMessageSelection();
+      showToast(
+        forwardable.length === 1
+          ? `Forwarded to ${targets.length} chat${targets.length > 1 ? 's' : ''} ✓`
+          : `Forwarded ${forwardable.length} messages ✓`,
+        'success'
+      );
+      setTimeout(_refreshSidebar, 300);
+    } catch (err) {
+      showToast('Could not forward messages: ' + err.message, 'error');
+    } finally {
+      if (confirmBtn) {
+        confirmBtn.disabled = selectedForwardTargets.size === 0;
+        const span = confirmBtn.querySelector('span');
+        if (span) span.textContent = 'Send';
+      }
+    }
+  }
+
+  function openSelectionDeleteModal() {
+    const items = [...selectedMessages.values()];
+    if (!items.length) return;
+    const canDeleteAll = items.every(m => m.isFromMe) && !_isSelfChat(activeUser);
+    const modal = document.getElementById('multiDeleteModal');
+    const titleEl = document.getElementById('multiDeleteTitle');
+    const bodyEl = document.getElementById('multiDeleteBody');
+    const allBtn = document.getElementById('multiDeleteAllBtn');
+
+    if (titleEl) {
+      titleEl.textContent = items.length === 1 ? 'Delete 1 Message' : `Delete ${items.length} Messages`;
+    }
+    if (bodyEl) {
+      bodyEl.textContent = canDeleteAll
+        ? 'Remove from your view only, or permanently delete for everyone in this chat.'
+        : 'Remove these selected messages from your view.';
+    }
+    if (allBtn) {
+      allBtn.classList.toggle('hidden', !canDeleteAll);
+    }
+    modal?.classList.remove('hidden');
+  }
+
+  async function executeSelectionDelete(scope) {
+    const modal = document.getElementById('multiDeleteModal');
+    if (modal) modal.classList.add('hidden');
+    const items = [...selectedMessages.values()];
+    if (!items.length || !activeUser) return;
+
+    const ids = items.map(m => Number(m.id)).filter(n => !isNaN(n) && n > 0);
+    if (!ids.length) return;
+
+    const isGroup = activeUser.startsWith('group_');
+    const removalScope = scope === 'all' ? 'all' : 'self';
+
+    try {
+      const res = await fetch('/messaging/api/storage/batch-delete/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': _getCsrfToken(),
+        },
+        body: JSON.stringify({
+          message_ids: ids,
+          is_group: isGroup,
+          removal_scope: removalScope,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || res.statusText || 'Delete failed');
+      }
+
+      const me = window.SDH_DATA?.currentUser || '';
+      ids.forEach(id => {
+        handleMessageRemoved({
+          message_id: id,
+          removal_scope: removalScope,
+          removed_by: me,
+        });
+      });
+      clearMessageSelection();
+      showToast(ids.length === 1 ? 'Message deleted ✓' : `${ids.length} messages deleted ✓`, 'success');
+    } catch (err) {
+      showToast('Could not delete messages: ' + err.message, 'error');
+    }
+  }
+
+  function _cancelLongPressState(resetSuppress = false) {
+    if (_longPressTimer) {
+      clearTimeout(_longPressTimer);
+      _longPressTimer = null;
+    }
+    if (_longPressRow) {
+      _longPressRow.classList.remove('sdh-msg-holding');
+      _longPressRow = null;
+    }
+    if (resetSuppress) _suppressClickUntil = 0;
+  }
+
+  function _initMessageSelection() {
+    const container = document.getElementById('messagesContainer');
+    if (!container || container.dataset.selectionWired === '1') return;
+    container.dataset.selectionWired = '1';
+
+    container.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      _lastPointerType = e.pointerType || '';
+
+      if (selectedMessages.size > 0) return;
+
+      const row = e.target.closest?.('.sdh-msg-row[data-message-id]');
+      if (!row || !container.contains(row)) return;
+      if (e.target.closest?.('.msg-menu-wrap')) return;
+      const msgId = row.dataset.messageId;
+      if (!msgId || String(msgId).startsWith('temp_')) return;
+
+      _cancelLongPressState();
+      _longPressRow = row;
+      _longPressStartX = e.clientX;
+      _longPressStartY = e.clientY;
+
+      if (e.pointerType !== 'mouse') {
+        row.classList.add('sdh-msg-holding');
+      }
+
+      _longPressTimer = setTimeout(() => {
+        const targetRow = _longPressRow;
+        _cancelLongPressState();
+        if (!targetRow || !targetRow.isConnected) return;
+        _suppressClickUntil = Date.now() + 700;
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch (_) {}
+        if (navigator.vibrate) {
+          try { navigator.vibrate(14); } catch (_) {}
+        }
+        toggleMessageSelection(targetRow);
+      }, 420);
+    }, { passive: true });
+
+    container.addEventListener('pointermove', (e) => {
+      if (!_longPressTimer) return;
+      if (Math.hypot(e.clientX - _longPressStartX, e.clientY - _longPressStartY) > 10) {
+        _cancelLongPressState();
+      }
+    }, { passive: true });
+
+    container.addEventListener('pointerup', () => _cancelLongPressState(), { passive: true });
+    container.addEventListener('pointercancel', () => _cancelLongPressState(), { passive: true });
+    container.addEventListener('scroll', () => _cancelLongPressState(), { passive: true });
+
+    container.addEventListener('contextmenu', (e) => {
+      const row = e.target.closest?.('.sdh-msg-row[data-message-id]');
+      if (!row) return;
+      const isTouchPress = _lastPointerType === 'touch' || _lastPointerType === 'pen'
+        || Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+      if (isTouchPress || selectedMessages.size > 0 || Date.now() < _suppressClickUntil) {
+        e.preventDefault();
+        if (!selectedMessages.has(String(row.dataset.messageId)) && (_longPressTimer || isTouchPress)) {
+          _cancelLongPressState();
+          _suppressClickUntil = Date.now() + 700;
+          try { window.getSelection?.()?.removeAllRanges?.(); } catch (_) {}
+          toggleMessageSelection(row);
+        }
+      }
+    }, true);
+
+    container.addEventListener('click', (e) => {
+      if (Date.now() < _suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (selectedMessages.size > 0) {
+        const row = e.target.closest?.('.sdh-msg-row[data-message-id]');
+        if (row && container.contains(row)) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleMessageSelection(row);
+        }
+      }
+    }, true);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const fwdModal = document.getElementById('forwardMessageModal');
+      if (fwdModal && !fwdModal.classList.contains('hidden')) {
+        closeForwardModal();
+        return;
+      }
+      const delModal = document.getElementById('multiDeleteModal');
+      if (delModal && !delModal.classList.contains('hidden')) {
+        delModal.classList.add('hidden');
+        return;
+      }
+      if (selectedMessages.size > 0) {
+        clearMessageSelection();
+      }
+    });
+  }
+
   // ── Scroll + Toast ────────────────────────────────────────────────────────
   let isScrollingTimeout = null;
 
@@ -4843,7 +5554,10 @@ SDH.Chat = (() => {
   }
 
   // Call this once on load
-  document.addEventListener('DOMContentLoaded', _initScrollOptimization);
+  document.addEventListener('DOMContentLoaded', () => {
+    _initScrollOptimization();
+    _initMessageSelection();
+  });
 
   let _scrollRaf = null;
   function scrollToBottom(instant = false) {
@@ -6153,7 +6867,7 @@ SDH.Chat = (() => {
                 </div>
               `}
               <div class="p-1 text-[9px] text-divine-muted truncate font-medium bg-black/40 border-t border-white/[0.04]" title="${escapeHtml(item.filename)}">
-                ${escapeHtml(item.filename)}
+                ${escapeHtml(_shortenFilename(item.filename, 24))}
               </div>
             </div>
           `).join('');
@@ -6175,7 +6889,7 @@ SDH.Chat = (() => {
                   ${escapeHtml(item.extension || 'DOC')}
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="text-xs font-medium text-divine-text truncate" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</p>
+                  <p class="text-xs font-medium text-divine-text truncate" title="${escapeHtml(item.filename)}">${escapeHtml(_shortenFilename(item.filename, 26))}</p>
                   <p class="text-[10px] text-divine-muted">${item.size_formatted} • ${new Date(item.timestamp).toLocaleDateString()}</p>
                 </div>
               </div>
@@ -6566,7 +7280,7 @@ SDH.Chat = (() => {
               </div>
             `}
             <div class="p-2 text-[10px] text-divine-muted truncate font-medium bg-black/50 border-t border-white/[0.05]" title="${escapeHtml(item.filename)}">
-              ${escapeHtml(item.filename)}
+              ${escapeHtml(_shortenFilename(item.filename, 24))}
             </div>
           </div>
         `).join('');
@@ -6586,7 +7300,7 @@ SDH.Chat = (() => {
                 ${escapeHtml(item.extension || 'DOC')}
               </div>
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-semibold text-divine-text truncate" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</p>
+                <p class="text-xs font-semibold text-divine-text truncate" title="${escapeHtml(item.filename)}">${escapeHtml(_shortenFilename(item.filename, 26))}</p>
                 <p class="text-[11px] text-divine-muted mt-0.5">${item.size_formatted} • ${new Date(item.timestamp).toLocaleDateString()}</p>
               </div>
             </div>
@@ -6748,8 +7462,8 @@ SDH.Chat = (() => {
             </div>
 
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <p class="text-xs font-semibold text-divine-text truncate" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</p>
+              <div class="flex items-center gap-2 min-w-0">
+                <p class="text-xs font-semibold text-divine-text truncate min-w-0" title="${escapeHtml(item.filename)}">${escapeHtml(_shortenFilename(item.filename, 26))}</p>
                 <span class="text-[9px] font-bold px-1.5 py-0.2 rounded-md ${item.category === 'Visual' ? 'bg-indigo-500/20 text-indigo-300' : 'bg-emerald-500/20 text-emerald-300'} flex-shrink-0">${item.category}</span>
               </div>
               <p class="text-[11px] text-divine-muted mt-0.5">${item.size_formatted} • ${new Date(item.timestamp).toLocaleDateString()}</p>
@@ -7075,16 +7789,16 @@ SDH.Chat = (() => {
 
       if (listEl) {
         listEl.innerHTML = starredMessagesData.map(item => `
-          <div class="sdh-starred-card p-2.5 rounded-xl bg-black/20 hover:bg-white/[0.04] border border-white/[0.08] transition-all space-y-1.5" data-starred-msg-id="${item.message_id}">
-            <div class="flex items-center justify-between">
-              <div class="flex items-center gap-1.5">
-                <span class="text-[11px] font-bold text-divine-text">${escapeHtml(item.sender)}</span>
-                <span class="text-[9px] text-amber-400">★</span>
+          <div class="sdh-starred-card p-2.5 rounded-xl bg-black/20 hover:bg-white/[0.04] border border-white/[0.08] transition-all space-y-1.5 min-w-0 max-w-full overflow-hidden" data-starred-msg-id="${item.message_id}">
+            <div class="flex items-center justify-between gap-2 min-w-0">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-[11px] font-bold text-divine-text truncate">${escapeHtml(item.sender)}</span>
+                <span class="text-[9px] text-amber-400 flex-shrink-0">★</span>
               </div>
-              <span class="text-[9px] text-divine-muted/60">${new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • ${new Date(item.timestamp).toLocaleDateString()}</span>
+              <span class="text-[9px] text-divine-muted/60 flex-shrink-0">${new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • ${new Date(item.timestamp).toLocaleDateString()}</span>
             </div>
-            <div class="text-xs text-divine-text/90 line-clamp-2 leading-relaxed font-normal">
-              ${item.file_url ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-divine-gold mr-1">📎 ${escapeHtml(item.filename || 'Attachment')}</span>` : ''}
+            <div class="text-xs text-divine-text/90 line-clamp-2 leading-relaxed font-normal min-w-0 break-words">
+              ${item.file_url ? `<span class="inline-flex items-center gap-1 max-w-full min-w-0 px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-divine-gold mr-1 align-middle" title="${escapeHtml(item.filename || 'Attachment')}"><span class="flex-shrink-0">📎</span><span class="truncate">${escapeHtml(_shortenFilename(item.filename || 'Attachment', 26))}</span></span>` : ''}
               ${escapeHtml(item.content || '')}
             </div>
             <div class="flex items-center justify-between pt-1 border-t border-white/[0.04]">
@@ -7139,19 +7853,19 @@ SDH.Chat = (() => {
     if (emptyEl) emptyEl.classList.add('hidden');
     if (list) {
       list.innerHTML = starredMessagesData.map(item => `
-        <div class="sdh-starred-card dws-starred-item p-3.5 rounded-2xl bg-black/30 hover:bg-white/[0.05] border border-white/[0.08] transition-all space-y-2 shadow-sm"
+        <div class="sdh-starred-card dws-starred-item p-3.5 rounded-2xl bg-black/30 hover:bg-white/[0.05] border border-white/[0.08] transition-all space-y-2 shadow-sm min-w-0 max-w-full overflow-hidden"
              data-starred-id="${item.message_id}"
              data-search-content="${escapeHtml(((item.content || '') + ' ' + (item.sender || '') + ' ' + (item.filename || '')).toLowerCase())}">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-divine-text">${escapeHtml(item.sender)}</span>
-              <span class="text-amber-400 text-xs">★</span>
+          <div class="flex items-center justify-between gap-2 min-w-0">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-xs font-bold text-divine-text truncate">${escapeHtml(item.sender)}</span>
+              <span class="text-amber-400 text-xs flex-shrink-0">★</span>
             </div>
-            <span class="text-[10px] text-divine-muted/70">${new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • ${new Date(item.timestamp).toLocaleDateString()}</span>
+            <span class="text-[10px] text-divine-muted/70 flex-shrink-0">${new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • ${new Date(item.timestamp).toLocaleDateString()}</span>
           </div>
 
-          <div class="text-xs text-divine-text leading-relaxed font-normal">
-            ${item.file_url ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/10 text-[11px] text-divine-gold font-medium mr-1.5">📎 ${escapeHtml(item.filename || 'Attachment')}</span>` : ''}
+          <div class="text-xs text-divine-text leading-relaxed font-normal min-w-0 break-words">
+            ${item.file_url ? `<span class="inline-flex items-center gap-1 max-w-full min-w-0 px-2 py-0.5 rounded-lg bg-white/10 text-[11px] text-divine-gold font-medium mr-1.5 align-middle" title="${escapeHtml(item.filename || 'Attachment')}"><span class="flex-shrink-0">📎</span><span class="truncate">${escapeHtml(_shortenFilename(item.filename || 'Attachment', 26))}</span></span>` : ''}
             ${escapeHtml(item.content || '')}
           </div>
 
@@ -7594,6 +8308,8 @@ SDH.Chat = (() => {
     if (activeUser === `group_${groupId}`) return;
     clearFiles();
     cancelEditMessage();
+    clearMessageSelection();
+    cancelReplyMessage();
     activeUser = `group_${groupId}`;
     activeUserId = groupId;
     sessionStorage.setItem('ndm_last_chat', activeUser);
@@ -7986,6 +8702,10 @@ SDH.Chat = (() => {
         if (effectiveType === 'text' && !msg.storage_deleted && msg.is_encrypted && msg.encryption_iv && window.SDH?.E2E) {
           content = await window.SDH.E2E.decryptGroupMessage(msg.message, msg.encryption_iv, groupId);
         }
+        let replyTo = msg.reply_to || null;
+        if (replyTo) {
+          replyTo = await _decryptReplyTo(replyTo, { isGroup: true, groupId: groupId });
+        }
         const needsKeySync = Boolean(rawCipherText && rawEncIv && content && content.startsWith('🔒 [Encrypted group message'));
         renderedIds.add(String(msg.id));
         appendMessage({
@@ -8002,6 +8722,8 @@ SDH.Chat = (() => {
           fileId: msg.storage_deleted ? null : msg.file_id,
           isDelivered: true,
           isRead: true,
+          replyTo: replyTo,
+          isForwarded: Boolean(msg.is_forwarded),
           isViewOnce: Boolean(msg.is_view_once),
           viewOnceOpened: Boolean(msg.view_once_opened),
           storageDeleted: Boolean(msg.storage_deleted),
@@ -8351,6 +9073,20 @@ SDH.Chat = (() => {
     cancelEditMessage,
     executeEditMessage,
     handleMessageEdited,
+    // Message Hold-Selection, Direct Reply, Forward & Multi-Delete
+    clearMessageSelection,
+    toggleMessageSelection,
+    replyToSelectedMessage,
+    setReplyTarget,
+    cancelReplyMessage,
+    getReplyTarget: () => _replyTarget,
+    openForwardModal,
+    closeForwardModal,
+    filterForwardTargets,
+    toggleForwardTarget,
+    executeForwardMessages,
+    openSelectionDeleteModal,
+    executeSelectionDelete,
     shortenFilename: _shortenFilename,
   };
 

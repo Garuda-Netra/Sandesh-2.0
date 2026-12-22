@@ -472,6 +472,9 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
 
         if message.get('replied_moment'):
             payload['replied_moment'] = message['replied_moment']
+        if message.get('reply_to'):
+            payload['reply_to'] = message['reply_to']
+        payload['is_forwarded'] = False
 
         # Broadcast to both participants' personal user_chat groups
         target_groups = {f"user_chat_{self.me.id}", f"user_chat_{self.other_user_id}"}
@@ -508,6 +511,8 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             'message': data.get('message', ''),
             'message_type': 'location',
             'location': message.get('location', {}),
+            'reply_to': message.get('reply_to'),
+            'is_forwarded': False,
             'timestamp': message['timestamp'],
         }
 
@@ -584,6 +589,7 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             await self.send_error(reason)
             return
 
+        reply_to_payload = await self._get_direct_message_reply_to(data.get('message_id'))
         payload = {
             'message_id': data['message_id'],
             'file_id': data['file_id'],
@@ -597,6 +603,8 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             'has_file': True,
             'is_view_once': bool(data.get('is_view_once', False)),
             'view_once_opened': False,
+            'is_forwarded': False,
+            'reply_to': reply_to_payload,
         }
 
         target_groups = {f"user_chat_{self.me.id}", f"user_chat_{self.other_user_id}"}
@@ -993,6 +1001,7 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
                 replied_moment = Moment.objects.filter(id=moment_id).first()
 
             from .models import ChatSetting
+            from .message_utils import resolve_direct_reply_target, serialize_reply_to
             from django.utils import timezone
             from datetime import timedelta
             
@@ -1002,6 +1011,8 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             retention_days = setting.retention_days
             expires_at = timezone.now() + timedelta(days=retention_days)
 
+            reply_to = resolve_direct_reply_target(self.me, self.other_user, data.get('reply_to_id'))
+
             msg = Message.objects.create(
                 sender=self.me,
                 receiver=self.other_user,
@@ -1010,6 +1021,7 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
                 original_filename=data.get('original_filename', ''),
                 mime_type=data.get('mime_type', ''),
                 replied_moment=replied_moment,
+                reply_to=reply_to,
                 is_delivered=is_self_chat,
                 is_read=is_self_chat,
                 is_encrypted=data.get('is_encrypted', False),
@@ -1028,7 +1040,7 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
                 except Exception as exc:
                     logger.warning(f'[WS] Failed to unhide users: {exc}')
 
-            result = {'id': msg.id, 'timestamp': msg.timestamp.isoformat()}
+            result = {'id': msg.id, 'timestamp': msg.timestamp.isoformat(), 'reply_to': serialize_reply_to(msg)}
             if replied_moment:
                 from .media_cleanup import MOMENT_STORAGE_DELETED_MARKER, resolve_moment_media_url
                 m_storage_deleted = (
@@ -1117,8 +1129,21 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             return None
 
     @database_sync_to_async
+    def _get_direct_message_reply_to(self, message_id):
+        from .models import Message
+        from .message_utils import serialize_reply_to
+        if not message_id:
+            return None
+        try:
+            msg = Message.objects.filter(pk=int(message_id)).select_related('reply_to', 'reply_to__sender').first()
+            return serialize_reply_to(msg)
+        except Exception:
+            return None
+
+    @database_sync_to_async
     def save_location_message(self, data: dict) -> dict | None:
         from .models import Message, ChatSetting
+        from .message_utils import resolve_direct_reply_target, serialize_reply_to
         from django.utils import timezone
         from datetime import timedelta
         try:
@@ -1131,6 +1156,7 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             is_live = bool(data.get('is_live', False))
             live_duration = int(data.get('live_duration', 0))
             live_expires_at = timezone.now() + timedelta(seconds=live_duration) if (is_live and live_duration > 0) else None
+            reply_to = resolve_direct_reply_target(self.me, self.other_user, data.get('reply_to_id'))
 
             msg = Message.objects.create(
                 sender=self.me,
@@ -1144,6 +1170,7 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
                 is_live_location=is_live,
                 live_duration=live_duration,
                 live_expires_at=live_expires_at,
+                reply_to=reply_to,
                 is_delivered=is_self_chat,
                 is_read=is_self_chat,
                 expires_at=expires_at,
@@ -1164,7 +1191,8 @@ class ChatConsumer(ClerkWebSocketAuthMixin, AsyncWebsocketConsumer):
             return {
                 'id': msg.id,
                 'timestamp': msg.timestamp.isoformat(),
-                'location': location_payload
+                'location': location_payload,
+                'reply_to': serialize_reply_to(msg),
             }
         except Exception as exc:
             logger.error(f'[WS] save_location_message error: {exc}')
@@ -1986,7 +2014,8 @@ class GroupChatConsumer(ChatConsumer):
         msg = await self._save_group_message(
             message_text,
             is_encrypted=data.get('is_encrypted', False),
-            encryption_iv=data.get('encryption_iv', '')
+            encryption_iv=data.get('encryption_iv', ''),
+            reply_to_id=data.get('reply_to_id'),
         )
         if not msg:
             await self.send_error('Failed to save message.')
@@ -2001,6 +2030,8 @@ class GroupChatConsumer(ChatConsumer):
             'message_type': 'text',
             'is_encrypted': data.get('is_encrypted', False),
             'encryption_iv': data.get('encryption_iv', ''),
+            'reply_to': msg.get('reply_to'),
+            'is_forwarded': False,
             'timestamp': msg['timestamp'],
             'is_system_message': False,
             'group_id': self.group_id,
@@ -2034,6 +2065,8 @@ class GroupChatConsumer(ChatConsumer):
             'message': data.get('message', ''),
             'message_type': 'location',
             'location': msg['location'],
+            'reply_to': msg.get('reply_to'),
+            'is_forwarded': False,
             'timestamp': msg['timestamp'],
             'is_system_message': False,
             'group_id': self.group_id,
@@ -2315,9 +2348,11 @@ class GroupChatConsumer(ChatConsumer):
         ).exists()
 
     @database_sync_to_async
-    def _save_group_message(self, message_text, is_encrypted=False, encryption_iv=''):
+    def _save_group_message(self, message_text, is_encrypted=False, encryption_iv='', reply_to_id=None):
         from .models import GroupMessage
+        from .message_utils import resolve_group_reply_target, serialize_reply_to
         try:
+            reply_to = resolve_group_reply_target(self.group_id, reply_to_id)
             msg = GroupMessage.objects.create(
                 group_id=self.group_id,
                 sender=self.me,
@@ -2325,13 +2360,14 @@ class GroupChatConsumer(ChatConsumer):
                 message_type=GroupMessage.MESSAGE_TYPE_TEXT,
                 is_encrypted=is_encrypted,
                 encryption_iv=encryption_iv,
+                reply_to=reply_to,
             )
             # Touch group updated_at for sidebar ordering
             from .models import Group
             Group.objects.filter(id=self.group_id).update(
                 updated_at=msg.timestamp
             )
-            return {'id': msg.id, 'timestamp': msg.timestamp.isoformat()}
+            return {'id': msg.id, 'timestamp': msg.timestamp.isoformat(), 'reply_to': serialize_reply_to(msg)}
         except Exception as exc:
             logger.error(f'[WS-Group] save_group_message error: {exc}')
             return None
@@ -2339,12 +2375,14 @@ class GroupChatConsumer(ChatConsumer):
     @database_sync_to_async
     def _save_group_location_message(self, data: dict):
         from .models import GroupMessage, Group
+        from .message_utils import resolve_group_reply_target, serialize_reply_to
         from django.utils import timezone
         from datetime import timedelta
         try:
             is_live = bool(data.get('is_live', False))
             live_duration = int(data.get('live_duration', 0))
             live_expires_at = timezone.now() + timedelta(seconds=live_duration) if (is_live and live_duration > 0) else None
+            reply_to = resolve_group_reply_target(self.group_id, data.get('reply_to_id'))
 
             msg = GroupMessage.objects.create(
                 group_id=self.group_id,
@@ -2358,6 +2396,7 @@ class GroupChatConsumer(ChatConsumer):
                 is_live_location=is_live,
                 live_duration=live_duration,
                 live_expires_at=live_expires_at,
+                reply_to=reply_to,
             )
             Group.objects.filter(id=self.group_id).update(updated_at=msg.timestamp)
 
@@ -2372,7 +2411,12 @@ class GroupChatConsumer(ChatConsumer):
                 'is_live_ended': False,
                 'live_ended_at': None,
             }
-            return {'id': msg.id, 'timestamp': msg.timestamp.isoformat(), 'location': location_payload}
+            return {
+                'id': msg.id,
+                'timestamp': msg.timestamp.isoformat(),
+                'location': location_payload,
+                'reply_to': serialize_reply_to(msg),
+            }
         except Exception as exc:
             logger.error(f'[WS-Group] _save_group_location_message error: {exc}')
             return None

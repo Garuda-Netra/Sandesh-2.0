@@ -52,6 +52,11 @@ from .media_cleanup import (
     suppress_post_delete_media_cleanup,
     verify_cloudinary_asset_missing,
 )
+from .message_utils import (
+    resolve_direct_reply_target,
+    resolve_group_reply_target,
+    serialize_reply_to,
+)
 from users.models import UserProfile, Friendship, UserSettings
 
 # Maximum file size accepted (5 MB)
@@ -470,7 +475,7 @@ def message_history(request, username):
         )
         # "Remove from My View" -- hide only for the requesting user
         .exclude(hidden_for_users=request.user)
-        .select_related('sender__profile', 'receiver__profile', 'replied_moment')
+        .select_related('sender__profile', 'receiver__profile', 'replied_moment', 'reply_to', 'reply_to__sender')
         .order_by('-timestamp')
     )
 
@@ -531,6 +536,8 @@ def message_history(request, username):
             'storage_deleted_message': (m.message or storage_deleted_notice(detect_media_kind(m.message_type, '', m.original_filename or m.file_name or ''))) if m.mime_type == STORAGE_DELETED_MIME else '',
             'media_kind': detect_media_kind(m.message_type, '' if m.mime_type == STORAGE_DELETED_MIME else m.mime_type, m.original_filename or m.file_name or ''),
             'is_deleted_for_all': m.is_deleted_for_all,
+            'is_forwarded': bool(getattr(m, 'is_forwarded', False)),
+            'reply_to': serialize_reply_to(m),
             'is_view_once': getattr(m, 'is_view_once', False),
             'view_once_opened': getattr(m, 'view_once_opened', False),
             'location': {
@@ -609,6 +616,8 @@ def save_message(request):
         retention_days = setting.retention_days
         expires_at = timezone.now() + timedelta(days=retention_days)
 
+        reply_to = resolve_direct_reply_target(request.user, receiver, data.get('reply_to_id'))
+
         msg = Message.objects.create(
             sender=request.user,
             receiver=receiver,
@@ -617,6 +626,7 @@ def save_message(request):
             original_filename=original_filename,
             mime_type=mime_type,
             replied_moment=replied_moment,
+            reply_to=reply_to,
             is_delivered=is_self_chat,
             is_read=is_self_chat,
             expires_at=expires_at,
@@ -638,6 +648,8 @@ def save_message(request):
                 'message_type': msg.message_type,
                 'original_filename': msg.original_filename,
                 'mime_type': msg.mime_type,
+                'is_forwarded': False,
+                'reply_to': serialize_reply_to(msg),
                 'timestamp': msg.timestamp.isoformat(),
             }
             if replied_moment:
@@ -1084,6 +1096,7 @@ def upload_file(request):
         uploaded = _process_image_for_upload(uploaded, my_settings.media_upload_quality)
 
     is_view_once = request.POST.get('is_view_once') in ('true', '1', True)
+    reply_to_id = request.POST.get('reply_to_id')
     is_group = receiver_username.startswith('group_')
     
     if is_group:
@@ -1101,6 +1114,7 @@ def upload_file(request):
         except Exception:
             pass
 
+        reply_to = resolve_group_reply_target(group.id, reply_to_id)
         msg = GroupMessage.objects.create(
             group=group,
             sender=request.user,
@@ -1111,6 +1125,7 @@ def upload_file(request):
             mime_type=mime_type,
             file=uploaded,
             is_view_once=is_view_once,
+            reply_to=reply_to,
         )
         
         try:
@@ -1131,6 +1146,8 @@ def upload_file(request):
                 'file_id': msg.id,
                 'is_view_once': msg.is_view_once,
                 'view_once_opened': False,
+                'is_forwarded': False,
+                'reply_to': serialize_reply_to(msg),
             }
             channel_layer = get_channel_layer()
             async_to_sync(channel_layer.group_send)(room_group, payload)
@@ -1162,6 +1179,7 @@ def upload_file(request):
         except Exception:
             pass
 
+        reply_to = resolve_direct_reply_target(request.user, receiver, reply_to_id)
         msg = Message.objects.create(
             sender=request.user,
             receiver=receiver,
@@ -1174,6 +1192,7 @@ def upload_file(request):
             is_delivered=is_self_chat,
             is_read=is_self_chat,
             is_view_once=is_view_once,
+            reply_to=reply_to,
         )
     
         # Automatically unhide users when messaging resumes
@@ -1197,6 +1216,8 @@ def upload_file(request):
         'has_file': True,
         'is_view_once': getattr(msg, 'is_view_once', False),
         'view_once_opened': False,
+        'is_forwarded': False,
+        'reply_to': serialize_reply_to(msg),
     }, status=201)
 
 
@@ -1812,9 +1833,10 @@ def delete_for_all(request, message_id):
             status=403,
         )
 
-    # Delete physical file from local storage AND Cloudinary and clear references
+    # Snapshot & clear file reference in DB first so reference check preserves forwarded copies
+    media_entry = None
     if msg.file:
-        delete_media_from_storage(
+        media_entry = snapshot_field_file(
             msg.file,
             mime_type=getattr(msg, 'mime_type', '') or '',
             message_type=getattr(msg, 'message_type', '') or '',
@@ -1834,6 +1856,8 @@ def delete_for_all(request, message_id):
         msg.save(update_fields=[
             'message', 'message_type', 'file', 'file_name', 'original_filename', 'mime_type'
         ])
+        if media_entry:
+            delete_media_entries([media_entry], async_remote=False)
 
         payload = {
             'type': 'message_removed',
@@ -1855,7 +1879,10 @@ def delete_for_all(request, message_id):
     if msg.sender == msg.receiver:
         sender_id = msg.sender_id
         receiver_id = msg.receiver_id
-        msg.delete()
+        with suppress_post_delete_media_cleanup():
+            msg.delete()
+        if media_entry:
+            delete_media_entries([media_entry], async_remote=False)
         
         lo, hi = sorted([sender_id, receiver_id])
         room_group = f'chat_{lo}__{hi}'
@@ -1880,6 +1907,8 @@ def delete_for_all(request, message_id):
         'message', 'message_type', 'is_deleted_for_all',
         'file', 'file_name', 'original_filename', 'mime_type',
     ])
+    if media_entry:
+        delete_media_entries([media_entry], async_remote=False)
 
     # Broadcast real-time update to all participants in this chat room and personal groups
     lo, hi = sorted([msg.sender_id, msg.receiver_id])
@@ -4137,10 +4166,10 @@ def group_message_history(request, group_id):
         ]
         GroupMessageDelivery.objects.bulk_create(delivs_to_create, ignore_conflicts=True)
 
-    messages_qs = GroupMessage.objects.filter(group=group)
+    messages_qs = GroupMessage.objects.filter(group=group).exclude(hidden_for_users=request.user)
     if membership.cleared_at:
         messages_qs = messages_qs.filter(timestamp__gt=membership.cleared_at)
-    messages_qs = messages_qs.order_by('-timestamp')
+    messages_qs = messages_qs.select_related('sender', 'reply_to', 'reply_to__sender').order_by('-timestamp')
 
     from django.db.models import Count
     messages_qs = messages_qs.annotate(
@@ -4193,6 +4222,8 @@ def group_message_history(request, group_id):
             'is_read': is_read,
             'is_starred': msg.id in starred_msg_ids,
             'is_deleted_for_all': is_deleted,
+            'is_forwarded': bool(getattr(msg, 'is_forwarded', False)),
+            'reply_to': serialize_reply_to(msg),
             'is_view_once': is_vo,
             'view_once_opened': is_vo_opened,
             'location': {
@@ -5616,8 +5647,9 @@ def batch_storage_delete(request):
                 if not can_delete_all:
                     continue
 
+                media_entry = None
                 if msg.file:
-                    delete_media_from_storage(
+                    media_entry = snapshot_field_file(
                         msg.file,
                         mime_type=getattr(msg, 'mime_type', '') or '',
                         message_type=getattr(msg, 'message_type', '') or '',
@@ -5631,6 +5663,8 @@ def batch_storage_delete(request):
                 msg.message = 'This message has been deleted.'
                 msg.message_type = 'text'
                 msg.save()
+                if media_entry:
+                    delete_media_entries([media_entry], async_remote=False)
 
                 payload = {
                     'type': 'message_removed',
@@ -5680,8 +5714,9 @@ def batch_storage_delete(request):
                     pass
 
             if removal_scope == 'all' and msg.sender == request.user:
+                media_entry = None
                 if msg.file:
-                    delete_media_from_storage(
+                    media_entry = snapshot_field_file(
                         msg.file,
                         mime_type=getattr(msg, 'mime_type', '') or '',
                         message_type=getattr(msg, 'message_type', '') or '',
@@ -5692,24 +5727,43 @@ def batch_storage_delete(request):
                     msg.original_filename = ''
                     msg.mime_type = ''
 
-                msg.is_deleted_for_all = True
-                msg.message = 'This message has been deleted.'
-                msg.message_type = 'text'
-                msg.save()
+                if msg.sender_id == msg.receiver_id:
+                    sender_id = msg.sender_id
+                    with suppress_post_delete_media_cleanup():
+                        msg.delete()
+                    if media_entry:
+                        delete_media_entries([media_entry], async_remote=False)
+                    payload = {
+                        'type': 'message_removed',
+                        'message_id': mid,
+                        'removal_scope': 'self',
+                        'removed_by': request.user.username,
+                    }
+                    try:
+                        async_to_sync(channel_layer.group_send)(f'user_chat_{sender_id}', payload)
+                    except Exception:
+                        pass
+                else:
+                    msg.is_deleted_for_all = True
+                    msg.message = 'This message has been deleted.'
+                    msg.message_type = 'text'
+                    msg.save()
+                    if media_entry:
+                        delete_media_entries([media_entry], async_remote=False)
 
-                lo, hi = sorted([msg.sender_id, msg.receiver_id])
-                payload = {
-                    'type': 'message_removed',
-                    'message_id': mid,
-                    'removal_scope': 'all',
-                    'removed_by': request.user.username,
-                }
-                try:
-                    async_to_sync(channel_layer.group_send)(f'chat_{lo}__{hi}', payload)
-                    async_to_sync(channel_layer.group_send)(f'user_chat_{msg.sender_id}', payload)
-                    async_to_sync(channel_layer.group_send)(f'user_chat_{msg.receiver_id}', payload)
-                except Exception:
-                    pass
+                    lo, hi = sorted([msg.sender_id, msg.receiver_id])
+                    payload = {
+                        'type': 'message_removed',
+                        'message_id': mid,
+                        'removal_scope': 'all',
+                        'removed_by': request.user.username,
+                    }
+                    try:
+                        async_to_sync(channel_layer.group_send)(f'chat_{lo}__{hi}', payload)
+                        async_to_sync(channel_layer.group_send)(f'user_chat_{msg.sender_id}', payload)
+                        async_to_sync(channel_layer.group_send)(f'user_chat_{msg.receiver_id}', payload)
+                    except Exception:
+                        pass
                 deleted_count += 1
             else:
                 # Self view removal
@@ -5732,6 +5786,270 @@ def batch_storage_delete(request):
         'freed_bytes': freed_bytes,
         'freed_formatted': _format_bytes(freed_bytes),
     })
+
+
+@login_required
+@require_POST
+def forward_messages(request):
+    """
+    Forward one or more messages (text, file/media, or static location) to selected users and/or groups.
+    Broadcasts newly created forwarded messages in real time over WebSockets.
+    """
+    try:
+        data = json.loads(request.body)
+    except Exception:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    source_type = data.get('source_type', 'direct')
+    targets = data.get('targets') or []
+    items = data.get('items') or []
+    if not items and data.get('message_ids'):
+        items = [{'message_id': mid, 'per_target': {}} for mid in data.get('message_ids', [])]
+
+    if not items or not targets:
+        return JsonResponse({'error': 'Select at least one message and one recipient.'}, status=400)
+
+    from .models import Group, GroupMembership, GroupMessage, ChatSetting
+    from channels.layers import get_channel_layer
+    from asgiref.sync import async_to_sync
+    channel_layer = get_channel_layer()
+
+    # Load and authorize source messages in chronological order
+    source_msgs = []
+    per_target_overrides = {}
+    for item in items:
+        try:
+            mid = int(item.get('message_id'))
+        except (TypeError, ValueError):
+            continue
+        if source_type == 'group':
+            src = GroupMessage.objects.filter(pk=mid).select_related('group', 'sender').first()
+            if not src or not GroupMembership.objects.filter(group=src.group, user=request.user).exists():
+                continue
+        else:
+            src = Message.objects.filter(pk=mid).select_related('sender', 'receiver').first()
+            if not src or request.user not in (src.sender, src.receiver):
+                continue
+
+        is_deleted = bool(getattr(src, 'is_deleted_for_all', False)) or (
+            (getattr(src, 'message', '') == 'This message has been deleted.') and not getattr(src, 'file', None)
+        )
+        if is_deleted or getattr(src, 'is_view_once', False) or getattr(src, 'mime_type', '') == STORAGE_DELETED_MIME:
+            continue
+        if getattr(src, 'message_type', '') in ('call', 'system'):
+            continue
+
+        source_msgs.append(src)
+        per_target_overrides[src.id] = item.get('per_target') or {}
+
+    if not source_msgs:
+        return JsonResponse({'error': 'No forwardable messages selected.'}, status=400)
+
+    forwarded_count = 0
+    for target in targets:
+        t_type = target.get('type')
+        if t_type == 'group':
+            try:
+                gid = int(target.get('id'))
+            except (TypeError, ValueError):
+                continue
+            group = Group.objects.filter(id=gid).first()
+            if not group or not GroupMembership.objects.filter(group=group, user=request.user).exists():
+                continue
+
+            target_key = f'group:{gid}'
+            member_ids = list(GroupMembership.objects.filter(group=group).values_list('user_id', flat=True))
+
+            for src in source_msgs:
+                overrides = per_target_overrides.get(src.id, {}).get(target_key) or {}
+                mtype = src.message_type
+                has_file = bool(getattr(src, 'file', None) and getattr(src.file, 'name', ''))
+                text_val = overrides.get('message', src.message or '') if mtype == 'text' else (src.message or '')
+                is_enc = bool(overrides.get('is_encrypted', False)) if mtype == 'text' else False
+                enc_iv = (overrides.get('encryption_iv') or '') if is_enc else ''
+
+                if mtype == 'location':
+                    msg = GroupMessage.objects.create(
+                        group=group,
+                        sender=request.user,
+                        message=text_val,
+                        message_type=GroupMessage.MESSAGE_TYPE_LOCATION,
+                        latitude=src.latitude,
+                        longitude=src.longitude,
+                        location_name=src.location_name or '',
+                        location_address=src.location_address or '',
+                        is_live_location=False,
+                        is_forwarded=True,
+                    )
+                else:
+                    msg = GroupMessage.objects.create(
+                        group=group,
+                        sender=request.user,
+                        message=text_val if mtype == 'text' else '',
+                        message_type=mtype,
+                        file=src.file.name if has_file else None,
+                        file_name=(src.original_filename or src.file_name or '') if has_file else None,
+                        original_filename=(src.original_filename or src.file_name or '') if has_file else '',
+                        mime_type=(src.mime_type or '') if has_file else '',
+                        is_encrypted=is_enc,
+                        encryption_iv=enc_iv,
+                        is_forwarded=True,
+                    )
+
+                Group.objects.filter(id=group.id).update(updated_at=msg.timestamp)
+                forwarded_count += 1
+
+                ws_payload = {
+                    'type': 'broadcast_group_message',
+                    'message_id': msg.id,
+                    'sender': request.user.username,
+                    'sender_id': request.user.id,
+                    'group_id': group.id,
+                    'message': msg.message,
+                    'message_type': msg.message_type,
+                    'original_filename': msg.original_filename or msg.file_name or '',
+                    'mime_type': msg.mime_type or '',
+                    'has_file': has_file,
+                    'file_id': msg.id if has_file else None,
+                    'is_encrypted': msg.is_encrypted,
+                    'encryption_iv': msg.encryption_iv,
+                    'is_forwarded': True,
+                    'is_system_message': False,
+                    'timestamp': msg.timestamp.isoformat(),
+                }
+                if msg.message_type == 'location':
+                    ws_payload['location'] = {
+                        'latitude': msg.latitude,
+                        'longitude': msg.longitude,
+                        'location_name': msg.location_name or '',
+                        'location_address': msg.location_address or '',
+                        'is_live': False,
+                        'live_duration': 0,
+                        'live_expires_at': None,
+                        'is_live_ended': False,
+                        'live_ended_at': None,
+                    }
+                try:
+                    for uid in member_ids:
+                        async_to_sync(channel_layer.group_send)(f'user_chat_{uid}', ws_payload)
+                except Exception:
+                    pass
+
+        else:
+            uname = (target.get('username') or '').strip()
+            if not uname:
+                continue
+            receiver = request.user if uname == 'saved' else User.objects.filter(username=uname).first()
+            if not receiver:
+                continue
+            blocked, _ = _is_chat_blocked(request.user, receiver)
+            if blocked:
+                continue
+
+            is_self_chat = (receiver.id == request.user.id)
+            lo_user, hi_user = sorted([request.user, receiver], key=lambda u: u.id)
+            setting, _ = ChatSetting.objects.get_or_create(user1=lo_user, user2=hi_user)
+            expires_at = timezone.now() + timedelta(days=setting.retention_days)
+            target_key = f'user:{receiver.username}'
+
+            for src in source_msgs:
+                overrides = per_target_overrides.get(src.id, {}).get(target_key) or {}
+                mtype = src.message_type
+                has_file = bool(getattr(src, 'file', None) and getattr(src.file, 'name', ''))
+                text_val = overrides.get('message', src.message or '') if mtype == 'text' else (src.message or '')
+                is_enc = bool(overrides.get('is_encrypted', False)) if mtype == 'text' else False
+                enc_iv = (overrides.get('encryption_iv') or '') if is_enc else ''
+
+                if mtype == 'location':
+                    msg = Message.objects.create(
+                        sender=request.user,
+                        receiver=receiver,
+                        message=text_val,
+                        message_type=Message.MESSAGE_TYPE_LOCATION,
+                        latitude=src.latitude,
+                        longitude=src.longitude,
+                        location_name=src.location_name or '',
+                        location_address=src.location_address or '',
+                        is_live_location=False,
+                        is_delivered=is_self_chat,
+                        is_read=is_self_chat,
+                        is_forwarded=True,
+                        expires_at=expires_at,
+                    )
+                else:
+                    msg = Message.objects.create(
+                        sender=request.user,
+                        receiver=receiver,
+                        message=text_val if mtype == 'text' else '',
+                        message_type=mtype,
+                        file=src.file.name if has_file else None,
+                        file_name=(src.original_filename or src.file_name or '') if has_file else None,
+                        original_filename=(src.original_filename or src.file_name or '') if has_file else '',
+                        mime_type=(src.mime_type or '') if has_file else '',
+                        is_delivered=is_self_chat,
+                        is_read=is_self_chat,
+                        is_encrypted=is_enc,
+                        encryption_iv=enc_iv,
+                        is_forwarded=True,
+                        expires_at=expires_at,
+                    )
+
+                forwarded_count += 1
+                if has_file:
+                    ws_payload = {
+                        'type': 'broadcast_file_notification',
+                        'message_id': msg.id,
+                        'file_id': msg.id,
+                        'sender': request.user.username,
+                        'sender_id': request.user.id,
+                        'receiver': receiver.username,
+                        'receiver_id': receiver.id,
+                        'message_type': msg.message_type,
+                        'original_filename': msg.original_filename or msg.file_name or '',
+                        'mime_type': msg.mime_type or 'application/octet-stream',
+                        'timestamp': msg.timestamp.isoformat(),
+                        'has_file': True,
+                        'is_view_once': False,
+                        'view_once_opened': False,
+                        'is_forwarded': True,
+                    }
+                else:
+                    ws_payload = {
+                        'type': 'broadcast_message',
+                        'message_id': msg.id,
+                        'sender': request.user.username,
+                        'sender_id': request.user.id,
+                        'receiver': receiver.username,
+                        'receiver_id': receiver.id,
+                        'message': msg.message,
+                        'message_type': msg.message_type,
+                        'original_filename': '',
+                        'mime_type': '',
+                        'is_encrypted': msg.is_encrypted,
+                        'encryption_iv': msg.encryption_iv,
+                        'is_forwarded': True,
+                        'timestamp': msg.timestamp.isoformat(),
+                    }
+                    if msg.message_type == 'location':
+                        ws_payload['location'] = {
+                            'latitude': msg.latitude,
+                            'longitude': msg.longitude,
+                            'location_name': msg.location_name or '',
+                            'location_address': msg.location_address or '',
+                            'is_live': False,
+                            'live_duration': 0,
+                            'live_expires_at': None,
+                            'is_live_ended': False,
+                            'live_ended_at': None,
+                        }
+
+                try:
+                    for uid in {request.user.id, receiver.id}:
+                        async_to_sync(channel_layer.group_send)(f'user_chat_{uid}', ws_payload)
+                except Exception:
+                    pass
+
+    return JsonResponse({'status': 'ok', 'forwarded_count': forwarded_count})
 
 
 # ---------------------------------------------------------------------------
@@ -5773,6 +6091,7 @@ def send_location(request):
 
         is_group = target.startswith('group_')
         live_expires_at = timezone.now() + timedelta(seconds=live_duration) if (is_live and live_duration > 0) else None
+        reply_to_id = data.get('reply_to_id')
 
         if is_group:
             from .models import Group, GroupMembership, GroupMessage
@@ -5781,6 +6100,7 @@ def send_location(request):
             if not GroupMembership.objects.filter(group=group, user=request.user).exists():
                 return JsonResponse({'error': 'You are not a member of this group.'}, status=403)
 
+            reply_to = resolve_group_reply_target(group.id, reply_to_id)
             msg = GroupMessage.objects.create(
                 group=group,
                 sender=request.user,
@@ -5793,6 +6113,7 @@ def send_location(request):
                 is_live_location=is_live,
                 live_duration=live_duration,
                 live_expires_at=live_expires_at,
+                reply_to=reply_to,
             )
 
             location_payload = {
@@ -5815,6 +6136,8 @@ def send_location(request):
                 'message': message_text,
                 'message_type': 'location',
                 'location': location_payload,
+                'reply_to': serialize_reply_to(msg),
+                'is_forwarded': False,
                 'timestamp': msg.timestamp.isoformat(),
                 'group_id': group.id,
                 'is_system_message': False,
@@ -5844,6 +6167,7 @@ def send_location(request):
                 return JsonResponse({'error': reason}, status=403)
 
             is_self_chat = (receiver.id == request.user.id)
+            reply_to = resolve_direct_reply_target(request.user, receiver, reply_to_id)
 
             msg = Message.objects.create(
                 sender=request.user,
@@ -5859,6 +6183,7 @@ def send_location(request):
                 live_expires_at=live_expires_at,
                 is_delivered=is_self_chat,
                 is_read=is_self_chat,
+                reply_to=reply_to,
             )
 
             location_payload = {
@@ -5883,6 +6208,8 @@ def send_location(request):
                 'message': message_text,
                 'message_type': 'location',
                 'location': location_payload,
+                'reply_to': serialize_reply_to(msg),
+                'is_forwarded': False,
                 'timestamp': msg.timestamp.isoformat(),
             }
 

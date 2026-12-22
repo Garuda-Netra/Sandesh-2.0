@@ -90,6 +90,7 @@ urlpatterns = [
     # ── All Files & Media, Storage Management & Starred Messages ──
     path('api/chat-media/', views.chat_media_api, name='chat_media_api'),
     path('api/messages/<int:message_id>/star/', views.toggle_star_message, name='toggle_star_message'),
+    path('api/messages/forward/', views.forward_messages, name='forward_messages'),
     path('api/starred-messages/', views.starred_messages_api, name='starred_messages_api'),
     path('api/storage/batch-delete/', views.batch_storage_delete, name='batch_storage_delete'),
 

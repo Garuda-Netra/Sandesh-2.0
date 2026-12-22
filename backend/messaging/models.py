@@ -81,6 +81,39 @@ class Message(models.Model):
         related_name='replies',
         help_text='If this message is a reply to a moment, stores a reference to it'
     )
+    reply_to = models.ForeignKey(
+        'self',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='direct_replies',
+        help_text='Optional parent message being directly replied to'
+    )
+    is_forwarded = models.BooleanField(
+        default=False,
+        help_text='True when forwarded from another conversation'
+    )
+
+    # Per-user soft removal from group history
+    hidden_for_users = models.ManyToManyField(
+        User,
+        blank=True,
+        related_name='hidden_group_messages',
+        help_text='Users for whom this group message is hidden',
+    )
+
+    reply_to = models.ForeignKey(
+        'self',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='replies',
+        help_text='Optional parent group message being directly replied to'
+    )
+    is_forwarded = models.BooleanField(
+        default=False,
+        help_text='True when forwarded from another conversation'
+    )
 
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
     expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
@@ -585,6 +618,27 @@ class GroupMessage(models.Model):
         null=True,
         blank=True,
         help_text='Timestamp of the most recent edit',
+    )
+
+    # Per-user soft removal from group history
+    hidden_for_users = models.ManyToManyField(
+        User,
+        blank=True,
+        related_name='hidden_group_messages',
+        help_text='Users for whom this group message is hidden',
+    )
+
+    reply_to = models.ForeignKey(
+        'self',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='group_replies',
+        help_text='Optional parent group message being directly replied to'
+    )
+    is_forwarded = models.BooleanField(
+        default=False,
+        help_text='True when forwarded from another conversation'
     )
 
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)

@@ -1264,7 +1264,7 @@ class WebSocketSecurityTests(TransactionTestCase):
 
         # CSS fallback clamp + updated script cache-busters
         self.assertIn('max-width: calc(100vw - 1.5rem) !important;', chat_html)
-        self.assertIn("js/chat.js' %}?v=9.4", chat_html)
+        self.assertIn("js/chat.js' %}?v=9.5", chat_html)
         self.assertIn("js/mediaViewer.js' %}?v=1.7", chat_html)
 
     def test_frameless_bubble_right_alignment_and_realtime_clear_chat(self):
@@ -1375,6 +1375,294 @@ class WebSocketSecurityTests(TransactionTestCase):
                 self.assertEqual(ev_grp['group_id'], group.id)
             finally:
                 for c in (comm_alice, comm_bob):
+                    try:
+                        await c.disconnect()
+                    except Exception:
+                        pass
+                await self._cleanup_presence_tasks()
+
+        try:
+            async_to_sync(scenario)()
+        finally:
+            connections.close_all()
+
+    def test_starred_short_names_hold_selection_reply_forward_and_batch_delete(self):
+        """Verify Starred/Media/Storage short names, hold-anywhere selection UI, reply_to, forward_messages, and batch delete."""
+        base_dir = settings.BASE_DIR.parent
+        chat_js = (base_dir / 'frontend/static/js/chat.js').read_text(encoding='utf-8')
+        file_js = (base_dir / 'frontend/static/js/fileUpload.js').read_text(encoding='utf-8')
+        loc_js = (base_dir / 'frontend/static/js/locationShare.js').read_text(encoding='utf-8')
+        chat_html = (base_dir / 'frontend/templates/messaging/chat.html').read_text(encoding='utf-8')
+        views_py = (base_dir / 'backend/messaging/views.py').read_text(encoding='utf-8')
+        consumers_py = (base_dir / 'backend/messaging/consumers.py').read_text(encoding='utf-8')
+        models_py = (base_dir / 'backend/messaging/models.py').read_text(encoding='utf-8')
+        msg_utils_py = (base_dir / 'backend/messaging/message_utils.py').read_text(encoding='utf-8')
+
+        # 1. Strict brand-name exclusion across all modified files
+        blocked_brand = ''.join(('what', 'sapp'))
+        for name, txt in (
+            ('chat.js', chat_js),
+            ('fileUpload.js', file_js),
+            ('locationShare.js', loc_js),
+            ('chat.html', chat_html),
+            ('views.py', views_py),
+            ('consumers.py', consumers_py),
+            ('models.py', models_py),
+            ('message_utils.py', msg_utils_py),
+        ):
+            self.assertNotIn(blocked_brand, txt.lower(), msg=f'Forbidden string found in {name}')
+
+        # 2. Starred, Media, and Storage filename clamping & compact mobile workspace header
+        self.assertIn('_shortenFilename(item.filename, 26)', chat_js)
+        self.assertIn('_shortenFilename(item.filename, 24)', chat_js)
+        self.assertIn('_shortenFilename(r.original_filename, 24)', chat_js)
+        self.assertIn('px-3 sm:px-6', chat_html)
+
+        # 3. Hold-anywhere selection bar, reply banner, forward & multi-delete UI + JS handlers
+        for token in (
+            'id="chatSelectionLeft"',
+            'id="selectionActionBar"',
+            'id="selReplyBtn"',
+            'id="selForwardBtn"',
+            'id="selDeleteBtn"',
+            'id="replyMessageBanner"',
+            'id="forwardMessageModal"',
+            'id="multiDeleteModal"',
+            '.sdh-msg-row.sdh-msg-selected',
+            "js/chat.js' %}?v=9.5",
+            "js/fileUpload.js' %}?v=2.4",
+            "js/locationShare.js' %}?v=2.7",
+        ):
+            self.assertIn(token, chat_html)
+
+        for token in (
+            'function _initMessageSelection()',
+            'function toggleMessageSelection(',
+            'function replyToSelectedMessage()',
+            'function openForwardModal()',
+            'function executeForwardMessages()',
+            'function openSelectionDeleteModal()',
+            'function executeSelectionDelete(',
+            '/messaging/api/messages/forward/',
+            '/messaging/api/storage/batch-delete/',
+        ):
+            self.assertIn(token, chat_js)
+        self.assertIn("form.append('reply_to_id', String(replyToId))", file_js)
+        self.assertIn('reply_to_id: replyToId', loc_js)
+
+        # 4. Backend Reply + Forward + Group hide + Batch Delete + Media Reference Preservation
+        from messaging.media_cleanup import _is_storage_path_referenced, delete_media_from_storage
+
+        alice = User.objects.create_user(username='sel_alice', email='sela@example.com', password='Password!99')
+        bob = User.objects.create_user(username='sel_bob', email='selb@example.com', password='Password!99')
+        carol = User.objects.create_user(username='sel_carol', email='selc@example.com', password='Password!99')
+        for u in (alice, bob, carol):
+            UserProfile.objects.get_or_create(user=u)
+
+        dm_orig = Message.objects.create(
+            sender=alice,
+            receiver=bob,
+            message='Original DM note',
+            message_type='text',
+        )
+        dm_file = Message.objects.create(
+            sender=alice,
+            receiver=bob,
+            message='',
+            original_filename='VeryLongAttachmentNameForTestingOverflow_Final_v2.png',
+            mime_type='image/png',
+            message_type='image',
+        )
+        dm_file.file.name = 'files/shared_forward_sample.png'
+        dm_file.save(update_fields=['file'])
+
+        # Cross-chat message must NOT be attachable as reply_to in alice<->bob
+        unrelated = Message.objects.create(
+            sender=carol,
+            receiver=carol,
+            message='Carol private note',
+            message_type='text',
+        )
+
+        group = Group.objects.create(name='Forward Target Group', created_by=alice)
+        GroupMembership.objects.create(group=group, user=alice, role=GroupMembership.ROLE_OWNER)
+        GroupMembership.objects.create(group=group, user=bob, role=GroupMembership.ROLE_MEMBER)
+        grp_orig = GroupMessage.objects.create(group=group, sender=alice, message='First group msg', message_type='text')
+
+        alice_client = Client()
+        bob_client = Client()
+        self.assertEqual(alice_client.post(reverse('users:login'), {'username': 'sel_alice', 'password': 'Password!99'}).status_code, 302)
+        self.assertEqual(bob_client.post(reverse('users:login'), {'username': 'sel_bob', 'password': 'Password!99'}).status_code, 302)
+
+        async def scenario():
+            comm_alice = WebsocketCommunicator(
+                asgi_application,
+                f'/ws/chat/{bob.id}/',
+                headers=self._ws_headers_for_client(alice_client),
+            )
+            comm_bob = WebsocketCommunicator(
+                asgi_application,
+                f'/ws/chat/{alice.id}/',
+                headers=self._ws_headers_for_client(bob_client),
+            )
+            comm_grp_bob = WebsocketCommunicator(
+                asgi_application,
+                f'/ws/group/{group.id}/',
+                headers=self._ws_headers_for_client(bob_client),
+            )
+            ok_a, _ = await comm_alice.connect()
+            ok_b, _ = await comm_bob.connect()
+            ok_gb, _ = await comm_grp_bob.connect()
+            self.assertTrue(ok_a and ok_b and ok_gb)
+            try:
+                await asyncio.sleep(0.05)
+                for c in (comm_alice, comm_bob, comm_grp_bob):
+                    while not await c.receive_nothing(timeout=0.05):
+                        await c.receive_json_from()
+
+                # 4a. Direct reply over WS
+                await comm_bob.send_json_to({
+                    'type': 'chat_message',
+                    'message': 'Replying directly to DM!',
+                    'reply_to_id': dm_orig.id,
+                })
+                ws_echo = await comm_bob.receive_json_from(timeout=2)
+                ws_recv = await comm_alice.receive_json_from(timeout=2)
+                self.assertEqual(ws_echo['reply_to']['id'], dm_orig.id)
+                self.assertEqual(ws_recv['reply_to']['sender'], alice.username)
+                self.assertEqual(ws_recv['reply_to']['message'], 'Original DM note')
+                dm_reply_id = ws_recv['message_id']
+
+                # Drain DM echo delivered to Bob's group socket (personal user_chat group)
+                while not await comm_grp_bob.receive_nothing(timeout=0.05):
+                    await comm_grp_bob.receive_json_from()
+
+                # 4b. Forward DM text + file simultaneously to Carol, Saved Messages, and Group
+                r_fwd = await asyncio.to_thread(
+                    lambda: alice_client.post(
+                        reverse('messaging:forward_messages'),
+                        data=json.dumps({
+                            'source_type': 'direct',
+                            'targets': [
+                                {'type': 'user', 'username': carol.username},
+                                {'type': 'user', 'username': alice.username},
+                                {'type': 'group', 'id': group.id},
+                            ],
+                            'items': [
+                                {
+                                    'message_id': dm_orig.id,
+                                    'per_target': {
+                                        f'user:{carol.username}': {'message': 'cipher_for_carol', 'is_encrypted': True, 'encryption_iv': 'iv_c'},
+                                    },
+                                },
+                                {'message_id': dm_file.id, 'per_target': {}},
+                            ],
+                        }),
+                        content_type='application/json',
+                    )
+                )
+                self.assertEqual(r_fwd.status_code, 200)
+                self.assertEqual(r_fwd.json()['forwarded_count'], 6)
+
+                # Group WS receives both forwarded messages with is_forwarded=True
+                gf1 = await comm_grp_bob.receive_json_from(timeout=2)
+                gf2 = await comm_grp_bob.receive_json_from(timeout=2)
+                self.assertEqual(gf1['type'], 'group_message')
+                self.assertEqual(gf2['type'], 'group_message')
+                self.assertTrue(gf1['is_forwarded'])
+                self.assertTrue(gf2['is_forwarded'])
+
+                # Verify shared storage path stays referenced if original DM file is deleted for all!
+                self.assertTrue(await asyncio.to_thread(lambda: _is_storage_path_referenced('files/shared_forward_sample.png')))
+                with patch('messaging.media_cleanup._delete_local_file_variants') as mock_local_del:
+                    deleted_res = await asyncio.to_thread(
+                        lambda: alice_client.post(reverse('messaging:delete_for_all', kwargs={'message_id': dm_file.id}))
+                    )
+                    self.assertEqual(deleted_res.status_code, 200)
+                    mock_local_del.assert_not_called()
+
+                # Forwarded copies still hold the shared path safely
+                self.assertTrue(await asyncio.to_thread(lambda: _is_storage_path_referenced('files/shared_forward_sample.png')))
+
+                # Forwarded DM history for Carol preserves per-target encrypted text & is_forwarded=True
+                carol_copy = await asyncio.to_thread(
+                    lambda: Message.objects.filter(sender=alice, receiver=carol, is_forwarded=True, message_type='text').first()
+                )
+                self.assertIsNotNone(carol_copy)
+                self.assertEqual(carol_copy.message, 'cipher_for_carol')
+                self.assertTrue(carol_copy.is_encrypted)
+
+                # Cross-chat reply_to spoof via save_message is safely dropped
+                r_spoof = await asyncio.to_thread(
+                    lambda: alice_client.post(
+                        reverse('messaging:save_message'),
+                        data=json.dumps({
+                            'receiver': bob.username,
+                            'message': 'Checking spoof guard',
+                            'reply_to_id': unrelated.id,
+                        }),
+                        content_type='application/json',
+                    )
+                )
+                self.assertEqual(r_spoof.status_code, 200)
+                self.assertIsNone(r_spoof.json().get('reply_to'))
+
+                # Group reply via GroupChatConsumer WS + group_message_history + batch self-hide
+                while not await comm_grp_bob.receive_nothing(timeout=0.05):
+                    await comm_grp_bob.receive_json_from()
+                await comm_grp_bob.send_json_to({
+                    'type': 'group_message',
+                    'message': 'Group reply payload',
+                    'reply_to_id': grp_orig.id,
+                })
+                ge = await comm_grp_bob.receive_json_from(timeout=2)
+                self.assertEqual(ge['type'], 'group_message')
+                self.assertEqual(ge['reply_to']['id'], grp_orig.id)
+                grp_reply_id = ge['message_id']
+
+                # Bob hides group reply for self only via batch_storage_delete
+                r_hide = await asyncio.to_thread(
+                    lambda: bob_client.post(
+                        reverse('messaging:batch_storage_delete'),
+                        data=json.dumps({
+                            'message_ids': [grp_reply_id],
+                            'is_group': True,
+                            'removal_scope': 'self',
+                        }),
+                        content_type='application/json',
+                    )
+                )
+                self.assertEqual(r_hide.status_code, 200)
+
+                hist_bob = await asyncio.to_thread(
+                    lambda: bob_client.get(reverse('messaging:group_message_history', kwargs={'group_id': group.id})).json()['messages']
+                )
+                hist_alice = await asyncio.to_thread(
+                    lambda: alice_client.get(reverse('messaging:group_message_history', kwargs={'group_id': group.id})).json()['messages']
+                )
+                self.assertNotIn(grp_reply_id, [m['id'] for m in hist_bob])
+                alice_grp_reply = next(m for m in hist_alice if m['id'] == grp_reply_id)
+                self.assertEqual(alice_grp_reply['reply_to']['id'], grp_orig.id)
+
+                # Batch delete for all on DM + verify delete_media_from_storage refuses to wipe referenced path
+                r_dm_batch = await asyncio.to_thread(
+                    lambda: bob_client.post(
+                        reverse('messaging:batch_storage_delete'),
+                        data=json.dumps({
+                            'message_ids': [dm_reply_id],
+                            'is_group': False,
+                            'removal_scope': 'all',
+                        }),
+                        content_type='application/json',
+                    )
+                )
+                self.assertEqual(r_dm_batch.status_code, 200)
+                self.assertTrue(await asyncio.to_thread(lambda: Message.objects.get(id=dm_reply_id).is_deleted_for_all))
+                dummy_field = MagicMock()
+                dummy_field.name = 'files/shared_forward_sample.png'
+                self.assertFalse(await asyncio.to_thread(lambda: delete_media_from_storage(dummy_field)))
+            finally:
+                for c in (comm_alice, comm_bob, comm_grp_bob):
                     try:
                         await c.disconnect()
                     except Exception:
